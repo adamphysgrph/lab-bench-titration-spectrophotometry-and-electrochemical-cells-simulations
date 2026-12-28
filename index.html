@@ -7,7 +7,7 @@
   <script>
     try { if (localStorage.getItem('apchem.theme') === 'dark') document.documentElement.dataset.theme = 'dark'; } catch (e) {}
   </script>
-  <link rel="stylesheet" href="styles.css?v=24" />
+  <link rel="stylesheet" href="styles.css?v=25" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%2317202b'/><path d='M12 6h8M14 6v8l-6 11h16l-6-11V6' fill='none' stroke='%2348c4d2' stroke-width='2'/><path d='M10 22h12l2 3H8z' fill='%23e84b8a'/></svg>" />
 </head>
 <body>
@@ -502,9 +502,18 @@
           </div>
           <div id="ceElecControls" class="hidden">
             <h2>Power supply</h2>
+            <button type="button" class="btn wide primary ce-switch" id="cePower" aria-pressed="false">Turn on the power supply</button>
             <div class="field ce-field">
               <span>Voltage <strong id="ceVOut">2.00 V</strong></span>
-              <input type="range" id="ceV" min="0" max="4" step="0.05" value="2" aria-label="Applied voltage" />
+              <div class="ce-vwrap">
+                <input type="range" id="ceV" min="0" max="4" step="0.05" value="2" aria-label="Applied voltage" />
+                <i class="ce-vmark" id="ceVMark"></i>
+              </div>
+              <div class="ce-push" id="cePush">
+                <div class="ce-push-row cell"><span>Cell pushes back</span><div><i id="cePushCell"></i></div><b id="cePushCellV"></b></div>
+                <div class="ce-push-row supply"><span>Power supply pushes</span><div><i id="cePushSupply"></i><em id="cePushLine"></em></div><b id="cePushSupplyV"></b></div>
+                <small id="cePushNote"></small>
+              </div>
             </div>
             <div class="field ce-field">
               <span>Current <strong id="ceIOut">2.00 A</strong></span>
@@ -514,7 +523,6 @@
           <div class="readouts ce-readouts" id="ceReadouts"></div>
           <div class="ce-actions">
             <button type="button" class="btn" id="ceBridge">Remove salt bridge</button>
-            <button type="button" class="btn" id="cePause">Pause</button>
             <button type="button" class="btn" id="ceReset">Reset</button>
           </div>
         </article>
@@ -585,7 +593,7 @@
   <script src="common.js?v=11"></script>
   <script src="titration.js?v=13"></script>
   <script src="spectro.js?v=27"></script>
-  <script src="cells.js?v=16"></script>
+  <script src="cells.js?v=20"></script>
   <script src="app.js?v=10"></script>
 </body>
 </html>

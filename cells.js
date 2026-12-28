@@ -6,6 +6,7 @@ const Cells = (() => {
   const RT_F = 8.314 * 298.15 / F;
   const VOL = 0.100;
   const M0 = 10.0;
+  const LOW_V = 'The applied voltage is no longer enough to drive the reaction.';
   const CONCS = [0.001, 0.005, 0.010, 0.050, 0.10, 0.25, 0.50, 1.00, 1.50, 2.00];
 
   const METALS = {
@@ -64,7 +65,7 @@ const Cells = (() => {
       return out;
     }
     const out = { g, anode: g.cathode, cathode: g.anode, need: g.E, I: 0 };
-    if (st.bridge && st.V > g.E) out.I = st.I;
+    if (st.bridge && st.on && st.V > g.E) out.I = st.I;
     return out;
   }
 
@@ -80,6 +81,7 @@ const Cells = (() => {
     document.querySelectorAll('[data-cmode]').forEach((b) => b.addEventListener('click', () => {
       st.mode = b.dataset.cmode;
       document.querySelectorAll('[data-cmode]').forEach((x) => x.classList.toggle('active', x === b));
+      st.on = false;
       $('ceGalvControls').classList.toggle('hidden', st.mode !== 'galvanic');
       $('ceElecControls').classList.toggle('hidden', st.mode !== 'electrolytic');
       $('ceTimed').classList.toggle('hidden', st.mode !== 'electrolytic');
@@ -91,13 +93,14 @@ const Cells = (() => {
     $('ceCR').addEventListener('input', () => { st.iR = +$('ceCR').value; reset(); });
     $('ceStandard').addEventListener('click', () => { st.iL = st.iR = 7; $('ceCL').value = 7; $('ceCR').value = 7; reset(); });
     $('ceSwitch').addEventListener('click', toggleSwitch);
+    $('cePower').addEventListener('click', toggleSwitch);
     $('ceR').addEventListener('input', () => {
       st.R = +$('ceR').value;
       update();
     });
     const cv = $('ceCanvas');
     const overSwitch = (e) => {
-      if (st.mode !== 'galvanic' || !st.hit) return false;
+      if (!st.hit) return false;
       const r = cv.getBoundingClientRect();
       const x = e.clientX - r.left, y = e.clientY - r.top;
       return Math.abs(x - st.hit.x) < st.hit.w && Math.abs(y - st.hit.y) < 26;
@@ -106,16 +109,19 @@ const Cells = (() => {
     cv.addEventListener('mousemove', (e) => { cv.style.cursor = overSwitch(e) ? 'pointer' : ''; });
     $('ceBridge').addEventListener('click', () => { st.bridge = !st.bridge; update(); });
     $('ceSpeed').addEventListener('change', () => { st.speed = +$('ceSpeed').value; });
-    $('ceV').addEventListener('input', () => { st.V = +$('ceV').value; update(); });
+    $('ceV').addEventListener('input', () => {
+      st.V = +$('ceV').value;
+      if (st.stopped === LOW_V && st.V > galv().E) st.stopped = '';
+      update();
+    });
     $('ceI').addEventListener('input', () => { st.I = +$('ceI').value; update(); });
-    $('cePause').addEventListener('click', () => { st.paused = !st.paused; update(); });
     $('ceReset').addEventListener('click', () => { st.on = false; reset(); });
     $('ceRunTimed').addEventListener('click', () => {
       const min = parseNum($('ceRunMin').value);
       if (!(min > 0)) return;
       reset();
       st.runUntil = min * 60;
-      st.paused = false;
+      st.on = true;
       update();
     });
     $('cePractice').addEventListener('change', () => {
@@ -130,7 +136,6 @@ const Cells = (() => {
 
   function toggleSwitch() {
     st.on = !st.on;
-    st.paused = false;
     update();
   }
 
@@ -186,10 +191,10 @@ const Cells = (() => {
         break;
       }
       if (st.mode === 'galvanic' && galv().E < 0.0005) { st.stopped = 'The cell is dead: E = 0 because Q has reached K (equilibrium).'; break; }
-      if (st.mode === 'electrolytic' && st.V <= galv().E) { st.stopped = 'The applied voltage is no longer enough to drive the reaction.'; break; }
+      if (st.mode === 'electrolytic' && st.V <= galv().E) { st.stopped = LOW_V; break; }
     }
     if (st.runUntil != null && st.t >= st.runUntil - 1e-6) {
-      st.paused = true;
+      st.on = false;
       st.stopped = `Timed run finished: ${fixed(st.runUntil / 60, 1)} min.`;
       st.runUntil = null;
       changed = true;
@@ -268,6 +273,7 @@ const Cells = (() => {
     if (!st.bridge) status = 'Without the salt bridge, the circuit is broken and no current flows.';
     else if (st.stopped) status = st.stopped;
     else if (!elec && !st.on) status = 'The switch is off, so the voltmeter just reads the voltage. Turn on the light bulb to let electrons flow.';
+    else if (elec && !st.on) status = 'The power supply is off. Set the voltage and current, then turn it on to start the reaction.';
     else if (!elec && c.I === 0) status = 'There is no voltage difference, so no current flows.';
     else if (elec && c.I === 0) status = hide ? 'Raise the voltage until the reaction starts.' : `Raise the voltage above ${fixed(g.E, 2)} V to start the reaction.`;
     else {
@@ -275,18 +281,33 @@ const Cells = (() => {
       status = `${st.paused ? 'Paused. ' : ''}Electrons flow ${path}. The anode shrinks and the cathode grows.${st.runUntil ? ` Timed run: ${timeText(st.runUntil)}.` : ''}`;
     }
     $('ceStatus').textContent = status;
-    $('cePause').textContent = st.paused ? 'Resume' : 'Pause';
-    $('cePause').disabled = !st.paused && (c.I === 0 || !!st.stopped);
     $('ceBridge').textContent = st.bridge ? 'Remove salt bridge' : 'Put salt bridge back';
     $('ceBridge').classList.toggle('on', !st.bridge);
-    $('cePause').classList.toggle('hidden', !elec);
-    const sw = $('ceSwitch');
-    sw.textContent = st.on ? 'Turn off the light bulb' : 'Turn on the light bulb';
-    sw.setAttribute('aria-pressed', String(st.on));
-    sw.classList.toggle('primary', !st.on);
-    sw.classList.toggle('next-action', !elec && !st.on && st.bridge && st.t === 0);
+    for (const [id, what] of [['ceSwitch', 'light bulb'], ['cePower', 'power supply']]) {
+      const sw = $(id);
+      sw.textContent = `Turn ${st.on ? 'off' : 'on'} the ${what}`;
+      sw.setAttribute('aria-pressed', String(st.on));
+      sw.classList.toggle('primary', !st.on);
+      sw.classList.toggle('next-action', !st.on && st.bridge && st.t === 0);
+    }
     $('ceROut').textContent = `${st.R} Ω`;
     $('ceVOut').textContent = `${st.V.toFixed(2)} V`;
+    if (elec) {
+      $('ceVMark').classList.toggle('hidden', hide);
+      $('cePush').classList.toggle('hidden', hide);
+      const need = clamp(g.E / 4, 0, 1);
+      const ok = st.V > g.E;
+      $('ceVMark').style.setProperty('--at', need);
+      $('cePushCell').style.width = `${need * 100}%`;
+      $('cePushLine').style.left = `${need * 100}%`;
+      $('cePushSupply').style.width = `${st.V / 4 * 100}%`;
+      $('cePushCellV').textContent = `${fixed(g.E, 2)} V`;
+      $('cePushSupplyV').textContent = `${st.V.toFixed(2)} V`;
+      $('cePush').classList.toggle('ok', ok);
+      $('cePushNote').textContent = ok
+        ? `Past the red line. The power supply pushes harder than the cell, so it can reverse the reaction.`
+        : `Move the voltage past the red line at ${fixed(g.E, 2)} V. Until then, the cell pushes back harder.`;
+    }
     $('ceIOut').textContent = `${st.I.toFixed(2)} A`;
     $('ceAnsMassLabel').firstChild.textContent = `Mass change of the cathode, ${st[c.cathode]} (g)`;
     $('ceAnsE').closest('label').firstChild.textContent = elec ? 'Minimum voltage needed (V)' : 'E°cell (V)';
@@ -785,16 +806,19 @@ const Cells = (() => {
       roundRect(ctx, devX - 46, wireY - 22, 92, 44, 6); ctx.fill();
       ctx.fillStyle = '#0e1a12';
       roundRect(ctx, devX - 36, wireY - 15, 72, 30, 4); ctx.fill();
-      ctx.fillStyle = '#9fe8a8'; ctx.font = 'bold 12px "Cascadia Mono", Consolas, monospace'; ctx.textAlign = 'center';
-      ctx.fillText(`${st.V.toFixed(2)} V`, devX, wireY - 1);
-      ctx.font = '10px "Cascadia Mono", Consolas, monospace';
-      ctx.fillText(`${(flowing ? c.I : 0).toFixed(2)} A`, devX, wireY + 11);
+      ctx.fillStyle = st.on ? '#9fe8a8' : '#6f7f8a'; ctx.font = 'bold 12px "Cascadia Mono", Consolas, monospace'; ctx.textAlign = 'center';
+      if (st.on) {
+        ctx.fillText(`${st.V.toFixed(2)} V`, devX, wireY - 1);
+        ctx.font = '10px "Cascadia Mono", Consolas, monospace';
+        ctx.fillText(`${(flowing ? c.I : 0).toFixed(2)} A`, devX, wireY + 11);
+      } else ctx.fillText('OFF', devX, wireY + 4);
+      st.hit = { x: devX, y: wireY, w: 50 };
       const plusLeft = c.anode === 'left';
       ctx.font = 'bold 15px "Segoe UI", sans-serif';
       ctx.fillStyle = '#ff7a7a'; ctx.fillText('+', plusLeft ? devX - 56 : devX + 56, wireY - 6);
       ctx.fillStyle = '#7aa8ff'; ctx.fillText('−', plusLeft ? devX + 56 : devX - 56, wireY - 6);
-      ctx.fillStyle = '#c9d4dc'; ctx.font = '600 13px "Segoe UI", sans-serif';
-      ctx.fillText('Power supply', devX, wireY + 38);
+      ctx.fillStyle = st.on ? '#ffe14d' : '#c9d4dc'; ctx.font = '600 13px "Segoe UI", sans-serif';
+      ctx.fillText(st.on ? 'Power supply on' : 'Power supply off', devX, wireY + 38);
     } else {
       // Voltmeter wired in parallel across the switch and bulb.
       const vmY = wireY + 58;
@@ -891,6 +915,7 @@ const Cells = (() => {
   function restore(d) {
     if (!METALS[d.left] || !METALS[d.right]) return;
     for (const k of KEEP) if (d[k] !== undefined) st[k] = d[k];
+    st.paused = false;
     $('ceLeft').value = st.left; $('ceRight').value = st.right;
     $('ceCL').value = st.iL; $('ceCR').value = st.iR;
     $('ceCLOut').textContent = `${fmtC(CONCS[st.iL])} M`;

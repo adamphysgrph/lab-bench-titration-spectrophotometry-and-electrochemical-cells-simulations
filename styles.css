@@ -343,6 +343,20 @@ tr.cathode .tag { color: #2a63b5; }
 .ce-mid h2 { font-size: 15px; }
 .ce-switch { width: 100%; border-radius: 8px; padding: 8px; font-size: 14px; font-weight: 650; margin-top: 6px; }
 .ce-hint { display: block; font-size: 12px; font-weight: 500; color: var(--muted); }
+.ce-vwrap { position: relative; }
+.ce-vwrap input { display: block; width: 100%; margin: 0; }
+.ce-vmark { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1.5px; background: var(--bad); border-radius: 2px; pointer-events: none; left: calc(8px + (100% - 16px) * var(--at, 0)); }
+.ce-push { margin-top: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; font-weight: 500; }
+.ce-push-row { display: grid; grid-template-columns: 118px 1fr 44px; align-items: center; gap: 6px; margin: 3px 0; }
+.ce-push-row > div { position: relative; height: 10px; background: var(--line); border-radius: 5px; }
+.ce-push-row i { display: block; height: 100%; border-radius: 5px; }
+.ce-push-row.cell i { background: var(--bad); }
+.ce-push-row.supply i { background: var(--amber); }
+.ce-push.ok .supply i { background: var(--teal); }
+.ce-push-row em { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--bad); }
+.ce-push-row b { text-align: right; font-variant-numeric: tabular-nums; }
+.ce-push small { display: block; margin-top: 4px; color: var(--bad); font-size: 12px; }
+.ce-push.ok small { color: var(--teal); }
 .ce-readouts { grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); margin-top: 8px; }
 .ce-readouts .stat strong { font-size: 17px; }
 .ce-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
