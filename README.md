@@ -7,7 +7,9 @@ Open `index.html` in a browser, or serve this folder locally (for example `pytho
 ## Titration and buffers
 
 - Titrate strong or weak acids with NaOH, or strong or weak bases with HCl, one drop at a time or with the stopcock open.
-- The pH curve draws as you go. The particle view shows the HA / A⁻ (or B / BH⁺) ratio changing.
+- The pH curve draws as you go. One particle window shows the flask, including the HA / A⁻ (or B / BH⁺) ratio. The other shows the titrant in the burette, and its particle count follows the burette concentration.
+- After you stop, Play and the timeline replay the titration, including the flask color. The magnifying glass zooms in on the burette meniscus and the volume left.
+- Changing the burette concentration during a titration does not reset the run. A note explains that earlier additions stay and later additions use the new concentration.
 - Half-equivalence (pH = pKa), equivalence, and the buffer region are marked on the curve.
 - Indicators (phenolphthalein, bromothymol blue, methyl red) change the flask color, with feedback on whether the choice fits the titration.
 - "Show the math" works each region the AP way: ICE table, stoichiometry plus Henderson–Hasselbalch, and Kb at equivalence.

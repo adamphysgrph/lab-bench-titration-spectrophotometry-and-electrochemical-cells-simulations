@@ -44,10 +44,13 @@ const Titration = (() => {
     mode: 'titration',
     analyte: 'acetic', Ca: 0.100, Va: 25, Ct: 0.100, indicator: 'phenolphthalein',
     unknownConc: false, hiddenCa: 0.1, hiddenKa: 1e-5, attempts: 0,
-    Vt: 0, pending: 0, flowing: false, flowRate: 1.0,
+    Vt: 0, nT: 0, pending: 0, flowing: false, flowRate: 1.0, mixedTitrant: false, runCt: null,
     data: [], showTheory: false, spectators: false,
-    drops: [], flash: null, stir: 0, hoverX: null,
-    buffer: 'acetic', bHA: 0.10, bA: 0.10, bV: 100, acidmL: 0, basemL: 0, bData: [], showWater: true, bDrops: [], lastAdd: null,
+    drops: [], fall: [], dripClock: 0, flash: null, stir: 0, hoverX: null,
+    clock: 0, tape: [{ t: 0, Vt: 0, nT: 0, flowing: false }], replay: null, timelineDrag: false,
+    zoom: 0, zoomTo: 0,
+    buffer: 'acetic', bHA: 0.10, bA: 0.10, bV: 100, addC: 1.00,
+    acidmL: 0, basemL: 0, acidMmol: 0, baseMmol: 0, bData: [], showWater: true, bDrops: [], lastAdd: null,
   };
 
   // ---------------------------------------------------------------- chemistry
@@ -74,12 +77,38 @@ const Titration = (() => {
   }
   const caEff = () => (st.unknownConc ? st.hiddenCa : st.Ca);
   const veq = () => caEff() * st.Va / st.Ct;
+  const live = () => titr(st.Vt, st.nT);
+  const tapeEnd = () => (st.tape.length ? st.tape[st.tape.length - 1].t : 0);
+
+  function tapeAt(t) {
+    const tape = st.tape;
+    if (!tape.length) return { Vt: st.Vt, nT: st.nT, flowing: false };
+    if (t <= tape[0].t) return tape[0];
+    for (let i = 1; i < tape.length; i++) {
+      if (tape[i].t >= t) {
+        const a = tape[i - 1], b = tape[i];
+        const u = (t - a.t) / Math.max(1e-6, b.t - a.t);
+        return { Vt: lerp(a.Vt, b.Vt, u), nT: lerp(a.nT, b.nT, u), flowing: u < 1 ? a.flowing : b.flowing };
+      }
+    }
+    return tape[tape.length - 1];
+  }
+
+  function shown() {
+    if (st.mode !== 'titration' || !st.replay) return { Vt: st.Vt, nT: st.nT, flowing: st.flowing || st.pending > 0 };
+    return tapeAt(st.replay.t);
+  }
+
+  function view() {
+    const v = shown();
+    return { ...titr(v.Vt, v.nT), Vt: v.Vt, nT: v.nT, flowing: v.flowing };
+  }
   const practice = () => st.unknownConc || ANALYTES[st.analyte].mystery;
 
-  function titr(Vt) {
+  function titr(Vt, molesT) {
     const a = analyte();
     const Va = st.Va / 1000, V = Vt / 1000, Vtot = Va + V;
-    const nA = caEff() * Va, nT = st.Ct * V;
+    const nA = caEff() * Va, nT = molesT == null ? st.Ct * V : molesT;
     let cat = 0, an = 0, weak = [];
     if (a.kind === 'sa') { an = nA / Vtot; cat = nT / Vtot; }
     if (a.kind === 'wa') { weak = [{ C: nA / Vtot, Ka: a.KaEff, base: false }]; cat = nT / Vtot; }
@@ -92,10 +121,10 @@ const Titration = (() => {
     return { h, pH: -Math.log10(h), Vtot, nA, nT, a, frac };
   }
 
-  function buf(acidmL = st.acidmL, basemL = st.basemL) {
+  function buf(acidMmol = st.acidMmol, baseMmol = st.baseMmol, acidVol = st.acidmL, baseVol = st.basemL) {
     const b = BUFFERS[st.buffer];
-    const V = (st.bV + acidmL + basemL) / 1000;
-    const nHCl = acidmL / 1000, nNaOH = basemL / 1000;
+    const V = (st.bV + acidVol + baseVol) / 1000;
+    const nHCl = acidMmol / 1000, nNaOH = baseMmol / 1000;
     const nAcid0 = st.bHA * st.bV / 1000, nBase0 = st.bA * st.bV / 1000;
     const C = (nAcid0 + nBase0) / V;
     let h;
@@ -237,11 +266,12 @@ const Titration = (() => {
 
   // ---------------------------------------------------------------- DOM refs and state
 
-  let pv, chart, bchart;
+  let pv, pvB, chart, bchart;
   let theory = null;
 
   function init() {
     pv = new ParticleView($('tiParticles'));
+    pvB = new ParticleView($('tiBuretteParticles'));
     chart = new Plot($('tiChart'), { ymin: 0, ymax: 14, ystep: 2, xlabel: 'Volume of titrant added (mL)', ylabel: 'pH' });
     bchart = new Plot($('tiChart'), { ymin: 0, ymax: 14, ystep: 2, xlabel: '', ylabel: 'pH' });
 
@@ -258,6 +288,11 @@ const Titration = (() => {
       $('tiBufferControls').classList.toggle('hidden', st.mode !== 'buffer');
       $('tiTheoryWrap').classList.toggle('hidden', st.mode !== 'titration' || practice());
       pv.reset();
+      pvB.reset();
+      updateParticleLayout();
+      $('tiReplay').classList.toggle('hidden', st.mode !== 'titration');
+      $('buCustomAdd').classList.toggle('hidden', st.mode !== 'buffer');
+      $('tiZoom').classList.toggle('hidden', st.mode !== 'titration');
       if (st.mode === 'buffer') resetBuffer(); else resetRun();
     }));
 
@@ -269,24 +304,46 @@ const Titration = (() => {
     });
     $('tiCa').addEventListener('input', () => { st.Ca = +$('tiCa').value; configure(); });
     $('tiVa').addEventListener('change', () => { st.Va = +$('tiVa').value; configure(); });
-    $('tiCt').addEventListener('input', () => { st.Ct = +$('tiCt').value; configure(); });
+    $('tiCt').addEventListener('input', changeTitrant);
     $('tiUnknown').addEventListener('change', () => { st.unknownConc = $('tiUnknown').checked; if (st.unknownConc) newUnknown(false); configure(); });
     $('tiIndicator').addEventListener('change', () => { st.indicator = $('tiIndicator').value; updateText(); });
     $('tiSpectators').addEventListener('change', () => { st.spectators = $('tiSpectators').checked; });
     $('tiTheory').addEventListener('change', () => { st.showTheory = $('tiTheory').checked; });
-    $('tiFlow').addEventListener('change', () => { st.flowRate = +$('tiFlow').value; });
+    $('tiFlow').addEventListener('change', applyFlow);
+    $('tiFlowOther').addEventListener('input', applyFlow);
     $('tiReset').addEventListener('click', resetRun);
-    $('tiStopcock').addEventListener('click', () => { if (st.Vt < 50) st.flowing = !st.flowing; updateStopcock(); });
-    document.querySelectorAll('[data-add]').forEach((b) => b.addEventListener('click', () => add(+b.dataset.add)));
+    $('tiStopcock').addEventListener('click', () => {
+      goLive();
+      if (st.Vt < 50) st.flowing = !st.flowing;
+      updateStopcock();
+    });
+    document.querySelectorAll('[data-add]').forEach((b) => b.addEventListener('click', () => { goLive(); add(+b.dataset.add); }));
+    $('tiPlay').addEventListener('click', togglePlay);
+    $('tiLive').addEventListener('click', goLive);
+    $('tiZoom').addEventListener('click', toggleZoom);
+    $('tiTimeline').addEventListener('pointerdown', () => { st.timelineDrag = true; });
+    $('tiTimeline').addEventListener('pointerup', () => { st.timelineDrag = false; });
+    $('tiTimeline').addEventListener('input', scrubTimeline);
     $('tiCheck').addEventListener('click', checkAnswers);
     $('tiNewUnknown').addEventListener('click', () => newUnknown(true));
 
     $('buSystem').addEventListener('change', () => { st.buffer = $('buSystem').value; resetBuffer(); });
     $('buHA').addEventListener('input', () => { st.bHA = +$('buHA').value; resetBuffer(); });
     $('buA').addEventListener('input', () => { st.bA = +$('buA').value; resetBuffer(); });
-    $('buWater').addEventListener('change', () => { st.showWater = $('buWater').checked; });
+    $('buAddC').addEventListener('input', () => {
+      st.addC = +$('buAddC').value;
+      $('buAddCOut').textContent = `${st.addC.toFixed(2)} M`;
+      updateText();
+    });
+    $('buWater').addEventListener('change', () => { st.showWater = $('buWater').checked; updateParticleLayout(); });
     $('buReset').addEventListener('click', resetBuffer);
     document.querySelectorAll('[data-bu]').forEach((b) => b.addEventListener('click', () => addBuffer(b.dataset.bu, +b.dataset.ml)));
+    $('buAddAcid').addEventListener('click', () => addCustomBuffer('acid', 'buAmount'));
+    $('buAddBase').addEventListener('click', () => addCustomBuffer('base', 'buAmount'));
+    $('buAddAcidSide').addEventListener('click', () => addCustomBuffer('acid', 'buAmountSide'));
+    $('buAddBaseSide').addEventListener('click', () => addCustomBuffer('base', 'buAmountSide'));
+    $('buAmount').addEventListener('input', () => { $('buAmountSide').value = $('buAmount').value; });
+    $('buAmountSide').addEventListener('input', () => { $('buAmount').value = $('buAmountSide').value; });
 
     const cv = $('tiChart');
     cv.addEventListener('mousemove', (e) => { const r = cv.getBoundingClientRect(); st.hoverX = e.clientX - r.left; });
@@ -320,12 +377,132 @@ const Titration = (() => {
   }
 
   function resetRun() {
-    st.Vt = 0; st.pending = 0; st.flowing = false; st.drops = []; st.flash = null;
-    st.data = [[0, titr(0).pH]];
+    st.Vt = 0; st.nT = 0; st.pending = 0; st.flowing = false; st.mixedTitrant = false; st.runCt = null;
+    st.drops = []; st.fall = []; st.dripClock = 0; st.flash = null;
+    st.clock = 0; st.tape = [{ t: 0, Vt: 0, nT: 0, flowing: false }]; st.replay = null;
+    st.zoom = 0; st.zoomTo = 0;
+    st.data = [[0, titr(0, 0).pH]];
     theory = null;
     pv.reset();
+    $('tiCtWarn').classList.add('hidden');
     updateStopcock();
     updateText();
+    updateReplayUi();
+  }
+
+  function pushTape() {
+    const last = st.tape[st.tape.length - 1];
+    const flowing = st.flowing || st.pending > 0;
+    if (last && Math.abs(last.Vt - st.Vt) < 1e-6 && st.clock - last.t < 0.05 && last.flowing === flowing) return;
+    st.tape.push({ t: st.clock, Vt: st.Vt, nT: st.nT, flowing });
+  }
+
+  function goLive() {
+    if (!st.replay) return;
+    st.replay = null;
+    updateText();
+    updateReplayUi();
+  }
+
+  function togglePlay() {
+    if (st.flowing || st.pending > 0 || st.drops.length) {
+      st.flowing = false;
+      st.pending = 0;
+      st.drops = [];
+      updateStopcock();
+      updateReplayUi();
+      return;
+    }
+    if (tapeEnd() <= 0) return;
+    if (!st.replay) st.replay = { t: 0, playing: true };
+    else if (st.replay.playing) st.replay.playing = false;
+    else {
+      if (st.replay.t >= tapeEnd() - 1e-4) st.replay.t = 0;
+      st.replay.playing = true;
+    }
+    updateText();
+    updateReplayUi();
+  }
+
+  function scrubTimeline() {
+    if (tapeEnd() <= 0) return;
+    if (st.flowing) { st.flowing = false; updateStopcock(); }
+    st.pending = 0;
+    st.drops = [];
+    const t = (+$('tiTimeline').value / 1000) * tapeEnd();
+    st.replay = { t, playing: false };
+    updateText();
+    updateReplayUi();
+  }
+
+  function toggleZoom() {
+    st.zoomTo = st.zoomTo > 0.5 ? 0 : 1;
+    $('tiZoom').setAttribute('aria-pressed', st.zoomTo ? 'true' : 'false');
+    $('tiZoom').textContent = st.zoomTo > 0.5 ? '⌕−' : '⌕+';
+    $('tiZoom').title = st.zoomTo > 0.5 ? 'Zoom out' : 'Zoom in on the burette';
+  }
+
+  function updateReplayUi() {
+    const ready = tapeEnd() > 0 && st.tape.length > 1;
+    $('tiPlay').disabled = !ready && !st.flowing && st.pending <= 0;
+    $('tiTimeline').disabled = !ready;
+    $('tiLive').disabled = !st.replay;
+    if (!st.timelineDrag) {
+      const end = tapeEnd();
+      const t = st.replay ? st.replay.t : end;
+      $('tiTimeline').value = end > 0 ? String(Math.round((1000 * t) / end)) : '1000';
+    }
+    const playing = (st.replay && st.replay.playing) || st.flowing || st.pending > 0;
+    $('tiPlay').textContent = playing ? 'Pause' : 'Play';
+    if (!ready) $('tiReplayNote').textContent = 'Add titrant, then stop and play the titration back.';
+    else if (st.replay) $('tiReplayNote').textContent = `Replay ${st.replay.t.toFixed(1)} s · ${fixed(shown().Vt, 2)} mL`;
+    else $('tiReplayNote').textContent = 'Stopped. Play or drag to watch the titration again.';
+  }
+
+  function uniformTitrant() {
+    if (st.mixedTitrant) return false;
+    if (st.Vt <= 1e-9 || st.runCt == null) return true;
+    return Math.abs(st.Ct - st.runCt) < 1e-9;
+  }
+
+  function changeTitrant() {
+    const next = +$('tiCt').value;
+    if (next === st.Ct) return;
+    st.Ct = next;
+    $('tiCtOut').textContent = `${st.Ct.toFixed(3)} M`;
+    theory = null;
+    const started = st.Vt > 1e-9 || st.pending > 0 || st.drops.length > 0;
+    if (started && !uniformTitrant()) {
+      $('tiCtWarn').textContent = st.mixedTitrant
+        ? 'This titration already used more than one burette concentration, so putting the slider back does not make it a single-concentration run. The titration was not reset.'
+        : 'Burette concentration changed. This titration was not reset. Titrant already in the flask stays as it was; anything added from now on uses the new concentration.';
+      $('tiCtWarn').classList.remove('hidden');
+    } else {
+      $('tiCtWarn').classList.add('hidden');
+    }
+    updateText();
+  }
+
+  function addVolume(dv) {
+    dv = Math.min(dv, 50 - st.Vt);
+    if (dv <= 1e-12) return;
+    if (st.Vt <= 1e-12 || st.runCt == null) st.runCt = st.Ct;
+    else if (Math.abs(st.Ct - st.runCt) > 1e-9) st.mixedTitrant = true;
+    st.Vt += dv;
+    st.nT += st.Ct * dv / 1000;
+    record();
+  }
+
+  function applyFlow() {
+    const choice = $('tiFlow').value;
+    const other = choice === 'other';
+    $('tiFlowOtherWrap').classList.toggle('hidden', !other);
+    if (!other) {
+      st.flowRate = +choice;
+      return;
+    }
+    const typed = +$('tiFlowOther').value;
+    st.flowRate = Number.isFinite(typed) ? clamp(typed, 0.05, 5) : 0.5;
   }
 
   function updateStopcock() {
@@ -336,6 +513,7 @@ const Titration = (() => {
 
   function add(mL) {
     if (st.mode !== 'titration') return;
+    goLive();
     const room = 50 - st.Vt - st.pending - st.drops.reduce((s, d) => s + d.vol, 0);
     if (room <= 1e-9) return;
     if (mL <= 0.051) st.drops.push({ y: 0, v: 0, vol: Math.min(mL, room) });
@@ -343,13 +521,14 @@ const Titration = (() => {
   }
 
   function key(e) {
-    if (e.code === 'Space') { e.preventDefault(); if (st.mode === 'titration') add(0.05); }
+    if (e.code === 'Space') { e.preventDefault(); if (st.mode === 'titration') { goLive(); add(0.05); } }
   }
 
   // ---------------------------------------------------------------- buffer mode
 
   function resetBuffer() {
-    st.acidmL = 0; st.basemL = 0; st.bDrops = []; st.lastAdd = null;
+    st.acidmL = 0; st.basemL = 0; st.acidMmol = 0; st.baseMmol = 0; st.bDrops = []; st.lastAdd = null;
+    $('buAddCOut').textContent = `${st.addC.toFixed(2)} M`;
     const b = BUFFERS[st.buffer];
     $('buHAOut').textContent = `${st.bHA.toFixed(2)} M`;
     $('buAOut').textContent = `${st.bA.toFixed(2)} M`;
@@ -361,12 +540,30 @@ const Titration = (() => {
     updateText();
   }
 
+  function updateParticleLayout() {
+    const buffer = st.mode === 'buffer';
+    const showSecond = !buffer || st.showWater;
+    $('tiParticleSplit').classList.toggle('single', !showSecond);
+    $('tiBuretteParticlesWrap').classList.toggle('hidden', !showSecond);
+    $('tiFlaskParticleLabel').textContent = buffer ? 'Buffer beaker' : 'In the flask';
+    $('tiBuretteParticleLabel').textContent = buffer ? 'Pure water beaker' : 'In the burette';
+    $('tiBuretteParticles').setAttribute('aria-label', buffer ? 'Particle view of the pure water beaker' : 'Particle view of the burette');
+  }
+
+  function addCustomBuffer(which, inputId) {
+    const mL = +$(inputId).value;
+    if (!Number.isFinite(mL) || mL <= 0) return;
+    addBuffer(which, Math.min(mL, 25));
+  }
+
   function addBuffer(which, mL) {
-    if (which === 'acid') st.acidmL += mL; else st.basemL += mL;
+    const mmol = st.addC * mL;
+    if (which === 'acid') { st.acidmL += mL; st.acidMmol += mmol; }
+    else { st.basemL += mL; st.baseMmol += mmol; }
     st.lastAdd = which;
     st.bDrops.push({ y: 0, v: 0, which });
     const s = buf();
-    st.bData.push([st.basemL - st.acidmL, s.pH, s.pHw]);
+    st.bData.push([st.baseMmol - st.acidMmol, s.pH, s.pHw]);
     updateText();
   }
 
@@ -376,8 +573,10 @@ const Titration = (() => {
   const mmol = (x) => `${fixed(x * 1000, 2)} mmol`;
 
   function regionInfo(s) {
-    const a = s.a, V = st.Vt, Ve = veq();
-    const near = Math.abs(V - Ve) <= Math.max(0.03, 0.002 * Ve);
+    const a = s.a, V = shown().Vt, Ve = veq();
+    const near = Math.abs(s.nT - s.nA) <= Math.max(caEff() * st.Va * 0.002, st.Ct * 0.00003);
+    const beforeEq = s.nT < s.nA - 1e-12;
+    const halfEq = Math.abs(s.nT - s.nA / 2) <= Math.max(s.nA * 0.01, st.Ct * 0.00003);
     if (practice()) {
       if (V === 0) return 'Practice: titrate, then use the curve to find the equivalence point.';
       return 'Practice: locate the steepest part of the curve (equivalence) and the half-equivalence point.';
@@ -387,21 +586,21 @@ const Titration = (() => {
       const other = a.kind === 'sa' ? 'OH⁻' : 'H₃O⁺';
       if (V === 0) return `Start: strong ${a.kind === 'sa' ? 'acid' : 'base'} is 100% ionized, so ${a.kind === 'sa' ? 'pH = −log[HCl]' : 'pOH = −log[NaOH]'}.`;
       if (near) return 'Equivalence point: mol titrant = mol analyte. Only Na⁺, Cl⁻, and water remain, so pH = 7.00.';
-      if (V < Ve) return `Before equivalence: leftover ${ex} sets the pH.`;
+      if (beforeEq) return `Before equivalence: leftover ${ex} sets the pH.`;
       return `After equivalence: excess ${other} from the burette sets the pH.`;
     }
     const acid = a.kind === 'wa';
     const HA = acid ? 'HA' : 'BH⁺', A = acid ? 'A⁻' : 'B';
     if (V === 0) return acid ? 'Start: weak acid only. Very little ionizes: HA + H₂O ⇌ H₃O⁺ + A⁻.' : 'Start: weak base only. Very little reacts: B + H₂O ⇌ BH⁺ + OH⁻.';
-    if (Math.abs(V - Ve / 2) <= Math.max(0.03, 0.01 * Ve)) return `Half-equivalence point: [${HA}] = [${A}], so pH = pKa${acid ? '' : ' of BH⁺'}.`;
+    if (halfEq) return `Half-equivalence point: [${HA}] = [${A}], so pH = pKa${acid ? '' : ' of BH⁺'}.`;
     if (near) return acid ? 'Equivalence point: all HA is now A⁻, a weak base, so pH > 7.' : 'Equivalence point: all B is now BH⁺, a weak acid, so pH < 7.';
-    if (V < Ve) return `Buffer region: both ${HA} and ${A} are present, so the pH changes slowly.`;
+    if (beforeEq) return `Buffer region: both ${HA} and ${A} are present, so the pH changes slowly.`;
     return `After equivalence: excess ${acid ? 'OH⁻' : 'H₃O⁺'} from the burette sets the pH.`;
   }
 
   function updateText() {
     if (st.mode === 'buffer') return updateBufferText();
-    const s = titr(st.Vt), a = s.a;
+    const s = view(), a = s.a;
     const titrant = a.isAcid ? 'NaOH' : 'HCl';
     const cTxt = st.unknownConc ? '?' : caEff().toFixed(3);
     $('tiTitle').textContent = `Titrate ${st.Va.toFixed(2)} mL of ${cTxt} M ${a.formula} with ${st.Ct.toFixed(3)} M ${titrant}`;
@@ -431,15 +630,17 @@ const Titration = (() => {
     $('tiIndicatorNote').textContent = note;
 
     const items = [
-      ['Titrant added', `${fixed(st.Vt, 2)} mL`, true],
+      ['Titrant added', `${fixed(s.Vt, 2)} mL`, true],
       ['pH', ph(s.pH), true],
       ['[H₃O⁺]', `${sci(s.h, 2)} M`],
       ['[OH⁻]', `${sci(Kw / s.h, 2)} M`],
       [`${titrant} added`, mmol(s.nT)],
     ];
-    if (!st.unknownConc) items.push([`${a.formula} at start`, mmol(s.nA)], ['Equivalence volume', `${fixed(veq(), 2)} mL`]);
+    if (!st.unknownConc) items.push([`${a.formula} at start`, mmol(s.nA)]);
+    if (!st.unknownConc && uniformTitrant()) items.push(['Equivalence volume', `${fixed(veq(), 2)} mL`]);
+    if (!uniformTitrant()) items.push(['Equivalence volume', 'Concentration changed']);
     if (a.weak && !a.mystery) items.push([a.kind === 'wa' ? 'pKa' : 'pKa of BH⁺', fixed(-Math.log10(a.KaEff), 2)]);
-    if (a.weak && st.Vt > 0 && !practice()) {
+    if (a.weak && s.Vt > 0 && !practice() && s.frac > 0 && s.frac < 1) {
       const ratio = s.frac / (1 - s.frac);
       items.push([a.kind === 'wa' ? '[A⁻]/[HA]' : '[B]/[BH⁺]', a.kind === 'wa' ? sci(ratio, 3) : sci(1 / ratio, 3)]);
     }
@@ -454,10 +655,11 @@ const Titration = (() => {
   }
 
   function explain(s) {
-    const a = s.a, V = st.Vt, Ve = veq(), Vt = s.Vtot;
+    const a = s.a, V = s.Vt, Ve = veq(), Vt = s.Vtot;
     const nA = s.nA, nT = s.nT;
     const titrant = a.isAcid ? 'OH⁻' : 'H₃O⁺';
     let html = '<h2>Show the math (AP method)</h2><ul>';
+    if (!uniformTitrant()) html += '<li>The burette concentration is not the same for every addition, so the moles of titrant are the running total, not one concentration times the volume.</li>';
     if (practice()) {
       html += `<li>At the equivalence point, mol ${titrant} added = mol analyte: <span class="calc">C<sub>a</sub>V<sub>a</sub> = C<sub>t</sub>V<sub>eq</sub></span>.</li>`;
       html += `<li>So <span class="calc">C<sub>a</sub> = (${st.Ct.toFixed(3)} M)(V<sub>eq</sub>) / ${st.Va.toFixed(2)} mL</span>.</li>`;
@@ -468,13 +670,14 @@ const Titration = (() => {
     }
     const mm = (x) => `${fixed(x * 1000, 3)} mmol`;
     const M = (x) => sci(x, 3);
-    const near = Math.abs(V - Ve) <= Math.max(0.03, 0.002 * Ve);
+    const near = Math.abs(nT - nA) <= Math.max(nA * 0.002, st.Ct * 0.00003);
+    const beforeEq = nT < nA - 1e-12;
 
     if (a.kind === 'sa' || a.kind === 'sb') {
       const acid = a.kind === 'sa';
       if (V === 0) html += `<li>${acid ? '[H₃O⁺]' : '[OH⁻]'} = ${caEff().toFixed(3)} M → ${acid ? 'pH' : 'pOH'} = −log(${caEff().toFixed(3)}) = ${ph(-Math.log10(caEff()))}${acid ? '' : ` → pH = 14.00 − ${ph(-Math.log10(caEff()))} = ${ph(14 + Math.log10(caEff()))}`}</li>`;
       else if (near) html += `<li>mol ${titrant} = mol ${a.formula} = ${mm(nA)}. Neither is left over and Na⁺ and Cl⁻ do not react with water, so pH = 7.00.</li>`;
-      else if (V < Ve) {
+      else if (beforeEq) {
         const ex = (nA - nT) / Vt;
         html += `<li>Excess ${acid ? 'H₃O⁺' : 'OH⁻'} = ${mm(nA)} − ${mm(nT)} = ${mm(nA - nT)}</li>`;
         html += `<li>Concentration = ${mm(nA - nT)} ÷ ${fixed(Vt * 1000, 2)} mL = ${M(ex)} M → ${acid ? 'pH' : 'pOH'} = ${ph(-Math.log10(ex))}${acid ? '' : ` → pH = ${ph(14 + Math.log10(ex))}`}</li>`;
@@ -501,7 +704,7 @@ const Titration = (() => {
         html += `<li>All ${mm(nA)} ${acid ? 'HA' : 'B'} became ${A}: [${A}] = ${mm(nA)} ÷ ${fixed(Vt * 1000, 2)} mL = ${M(C)} M</li>`;
         html += `<li>${A} is a weak ${acid ? 'base' : 'acid'}: <span class="calc">${acid ? 'Kb' : 'Ka'} = Kw / ${acid ? 'Ka' : 'Kb'} = ${sci(K, 2)}</span>, so ${acid ? '[OH⁻]' : '[H₃O⁺]'} = √(${sci(K, 2)} × ${M(C)}) = ${M(x)} M</li>`;
         html += `<li>pH = ${ph(acid ? 14 + Math.log10(x) : -Math.log10(x))} (${acid ? 'basic' : 'acidic'} at equivalence)</li>`;
-      } else if (V < Ve) {
+      } else if (beforeEq) {
         const left = nA - nT, made = nT;
         html += `<li>Reaction goes to completion: ${a.formula} left = ${mm(nA)} − ${mm(nT)} = ${mm(left)}; ${a.conj} formed = ${mm(made)}</li>`;
         const ratio = acid ? made / left : left / made;
@@ -528,6 +731,7 @@ const Titration = (() => {
     if (st.spectators) sw(a.isAcid ? 'Na' : 'Cl', a.isAcid ? 'Na⁺ (spectator)' : 'Cl⁻ (spectator)');
     const unique = [...new Set(items)];
     $('tiLegend').innerHTML = unique.join('') + (st.unknownConc ? '' : `<span>Each particle ≈ ${fixed(s.nA * 1000 / N_UNITS, 3)} mmol</span>`);
+    updateBuretteLegend();
 
     const wrap = $('tiRatioWrap');
     wrap.classList.toggle('hidden', !a.weak);
@@ -536,6 +740,17 @@ const Titration = (() => {
       setRatio(1 - fBase, a.kind === 'wa' ? a.formula : a.conj, a.kind === 'wa' ? PT.HA.fill : PT.BH.fill,
         a.kind === 'wa' ? a.conj : a.formula, a.kind === 'wa' ? PT.A.fill : PT.B.fill);
     }
+  }
+
+  function updateBuretteLegend() {
+    const acid = analyte().isAcid;
+    const name = acid ? 'NaOH' : 'HCl';
+    const items = [];
+    const sw = (t, label) => items.push(`<span><span class="sw" style="background:${PT[t].fill}"></span>${label}</span>`);
+    if (acid) { sw('OH', 'OH⁻'); sw('Na', 'Na⁺'); }
+    else { sw('H3O', 'H₃O⁺'); sw('Cl', 'Cl⁻'); }
+    $('tiBuretteParticleLabel').textContent = `In the burette · ${st.Ct.toFixed(3)} M ${name}`;
+    $('tiBuretteLegend').innerHTML = items.join('') + '<span>More particles means a higher concentration</span>';
   }
 
   function setRatio(fAcid, acidLabel, acidColor, baseLabel, baseColor) {
@@ -551,22 +766,24 @@ const Titration = (() => {
     const s = buf(), s0 = buf(0, 0), b = s.b;
     const pKa = -Math.log10(b.Ka);
     $('tiTitle').textContent = `Buffer challenge: ${b.acid} / ${b.base}`;
-    $('tiReaction').textContent = b.kind === 'wa'
-      ? `Add acid: ${b.base} + H₃O⁺ → ${b.acid} + H₂O    Add base: ${b.acid} + OH⁻ → ${b.base} + H₂O`
-      : `Add acid: ${b.base} + H₃O⁺ → ${b.acid} + H₂O    Add base: ${b.acid} + OH⁻ → ${b.base} + H₂O`;
-    $('tiFlaskTitle').textContent = 'Buffer vs. pure water';
-    $('tiFlaskHint').textContent = 'Universal indicator';
-    $('tiChartTitle').textContent = 'pH versus strong acid or base added';
-    $('tiChartNote').textContent = 'Solid lines are your additions. Dashed lines predict what happens if you keep adding acid (left) or base (right). The steep drop marks the end of the buffer’s capacity.';
+    $('tiReaction').textContent = `Goal: add the same strong acid or base to both beakers. A working buffer changes pH much less than pure water.`;
+    $('tiFlaskTitle').textContent = 'Two beakers, same addition';
+    $('tiFlaskHint').textContent = 'Universal indicator shows pH as color';
+    $('tiChartTitle').textContent = 'pH after adding acid or base';
+    $('tiChartNote').textContent = 'Left side: HCl added. Right side: NaOH added. Yellow is the buffer. Blue is pure water. The dashed lines show what would happen if you kept adding. The vertical marks are where the buffer runs out.';
+    $('buAddHint').textContent = `0.50 mL of ${st.addC.toFixed(2)} M is ${fixed(st.addC * 0.5, 2)} mmol. The same volume goes into the buffer and the pure water.`;
+    updateParticleLayout();
 
     const isBuffer = st.bHA > 0 && st.bA > 0;
-    const fBase = s.nBase / s.nTot;
+    const fBase = s.nTot > 0 ? s.nBase / s.nTot : 0;
+    const dBuf = s.pH - s0.pH, dWater = s.pHw - s0.pHw;
     let region;
-    if (!isBuffer) region = 'Not a buffer: a buffer needs both a weak acid and its conjugate base.';
-    else if (fBase < 0.05) region = `Buffer capacity exceeded on the acid side: almost no ${b.base} is left to absorb H₃O⁺.`;
-    else if (fBase > 0.95) region = `Buffer capacity exceeded on the base side: almost no ${b.acid} is left to absorb OH⁻.`;
-    else if (st.lastAdd) region = st.lastAdd === 'acid' ? `Added H₃O⁺ was consumed by ${b.base}, so pH dropped only a little.` : `Added OH⁻ was consumed by ${b.acid}, so pH rose only a little.`;
-    else region = 'Add strong acid or base and compare how much the pH changes in each beaker.';
+    if (!isBuffer) region = 'This is not a buffer yet. A buffer needs both the weak acid and its conjugate base.';
+    else if (!st.acidMmol && !st.baseMmol) region = 'Start by adding a little HCl or NaOH. Compare the two pH readings. The buffer should barely move.';
+    else if (fBase < 0.05) region = `The ${b.base} is used up, so the buffer cannot absorb more HCl. Its pH is now falling quickly.`;
+    else if (fBase > 0.95) region = `The ${b.acid} is used up, so the buffer cannot absorb more NaOH. Its pH is now rising quickly.`;
+    else if (st.acidMmol && st.baseMmol) region = `You have added both HCl and NaOH. They cancel, so the graph uses the leftover amount. Buffer pH changed by ${ph(Math.abs(dBuf))}. Water pH changed by ${ph(Math.abs(dWater))}.`;
+    else region = `You added ${fixed(st.lastAdd === 'acid' ? st.acidMmol : st.baseMmol, 2)} mmol ${st.lastAdd === 'acid' ? 'HCl' : 'NaOH'}. Buffer pH changed by ${ph(Math.abs(dBuf))} (now ${ph(s.pH)}). Water pH changed by ${ph(Math.abs(dWater))} (now ${ph(s.pHw)}).`;
     $('tiRegion').textContent = region;
 
     $('buDesign').textContent = isBuffer
@@ -574,35 +791,34 @@ const Titration = (() => {
       : 'Set both concentrations above zero to make a buffer.';
 
     const nBase = s.nBase, nAcid = s.nAcid;
-    const capAcid = Math.max(0, (nBase - 0.1 * nAcid) / 1.1);
-    const capBase = Math.max(0, (10 * nAcid - nBase) / 11);
     readouts($('tiReadouts'), [
       ['Buffer pH', ph(s.pH), true],
       ['Water pH', st.showWater ? ph(s.pHw) : '—', true],
-      ['ΔpH buffer', `${s.pH - s0.pH >= 0 ? '+' : ''}${ph(s.pH - s0.pH)}`],
-      ['ΔpH water', st.showWater ? `${s.pHw - s0.pHw >= 0 ? '+' : ''}${ph(s.pHw - s0.pHw)}` : '—'],
-      [`${b.acid}`, mmol(nAcid)],
-      [`${b.base}`, mmol(nBase)],
-      ['HCl added', `${fixed(st.acidmL, 1)} mmol`],
-      ['NaOH added', `${fixed(st.basemL, 1)} mmol`],
-      ['Acid it can still absorb', isBuffer ? `${fixed(capAcid * 1000, 1)} mmol` : '—'],
-      ['Base it can still absorb', isBuffer ? `${fixed(capBase * 1000, 1)} mmol` : '—'],
+      ['Buffer pH change', `${dBuf >= 0 ? '+' : ''}${ph(dBuf)}`],
+      ['Water pH change', st.showWater ? `${dWater >= 0 ? '+' : ''}${ph(dWater)}` : '—'],
+      [`${b.acid} left`, mmol(nAcid)],
+      [`${b.base} left`, mmol(nBase)],
+      ['HCl added', `${fixed(st.acidMmol, 2)} mmol`],
+      ['NaOH added', `${fixed(st.baseMmol, 2)} mmol`],
     ]);
 
-    let html = '<h2>Why the buffer works</h2><ul>';
-    html += `<li>Start: ${fixed(s.nAcid0 * 1000, 1)} mmol ${b.acid} and ${fixed(s.nBase0 * 1000, 1)} mmol ${b.base} in ${st.bV.toFixed(1)} mL.</li>`;
-    if (st.acidmL || st.basemL) {
-      const net = st.basemL - st.acidmL;
+    let html = '<h2>What just happened</h2><ul>';
+    html += `<li>The buffer starts with ${fixed(s.nAcid0 * 1000, 1)} mmol ${b.acid} and ${fixed(s.nBase0 * 1000, 1)} mmol ${b.base}.</li>`;
+    html += `<li>Added HCl is absorbed by ${b.base}: ${b.base} + H₃O⁺ → ${b.acid} + H₂O. Added NaOH is absorbed by ${b.acid}: ${b.acid} + OH⁻ → ${b.base} + H₂O.</li>`;
+    if (st.acidMmol || st.baseMmol) {
+      const net = st.baseMmol - st.acidMmol;
       const a1 = s.nAcid0 * 1000 - net, b1 = s.nBase0 * 1000 + net;
       if (a1 > 0 && b1 > 0) {
-        html += `<li>Net ${net >= 0 ? 'OH⁻' : 'H₃O⁺'} added: ${fixed(Math.abs(net), 1)} mmol reacts completely → ${b.acid} = ${fixed(a1, 1)} mmol, ${b.base} = ${fixed(b1, 1)} mmol.</li>`;
+        html += `<li>After the reaction, ${fixed(a1, 1)} mmol ${b.acid} and ${fixed(b1, 1)} mmol ${b.base} remain. Both are still present, so the pH stays close to the start.</li>`;
         html += `<li><span class="calc">pH = ${ph(pKa)} + log(${fixed(b1, 1)} / ${fixed(a1, 1)}) = ${ph(pKa + Math.log10(b1 / a1))}</span></li>`;
       } else {
-        html += `<li>More ${net >= 0 ? 'OH⁻' : 'H₃O⁺'} was added (${fixed(Math.abs(net), 1)} mmol) than the buffer had ${net >= 0 ? b.acid : b.base} to react with. The excess strong ${net >= 0 ? 'base' : 'acid'} now controls the pH.</li>`;
+        html += `<li>The added ${net >= 0 ? 'NaOH' : 'HCl'} used up the ${net >= 0 ? b.acid : b.base}. The leftover strong ${net >= 0 ? 'base' : 'acid'} now sets the pH, so the buffer is no longer protecting the solution.</li>`;
       }
+    } else {
+      html += `<li>Nothing has been added yet. The particle view is the buffer beaker.</li>`;
     }
-    html += `<li>The same additions to 100 mL of pure water change its pH by ${st.showWater ? ph(Math.abs(s.pHw - s0.pHw)) : '—'} units; the buffer changed by ${ph(Math.abs(s.pH - s0.pH))}.</li>`;
-    html += '<li>Buffer capacity depends on the amounts of the acid and base forms. Doubling both concentrations keeps the pH the same but doubles the capacity.</li>';
+    html += `<li>Pure water has nothing to absorb the added acid or base, so its pH jumps. Here the buffer pH changed by ${ph(Math.abs(dBuf))} and the water pH changed by ${st.showWater ? ph(Math.abs(dWater)) : '—'}.</li>`;
+    html += `<li>The buffer runs out after about ${fixed(s.nBase0 * 1000, 1)} mmol HCl or ${fixed(s.nAcid0 * 1000, 1)} mmol NaOH, because that is how much of each partner it started with.</li>`;
     $('tiExplain').innerHTML = html + '</ul>';
 
     const items = [];
@@ -610,6 +826,10 @@ const Titration = (() => {
     if (b.kind === 'wa') { sw('HA', b.acid); sw('A', b.base); } else { sw('BH', b.acid); sw('B', b.base); }
     sw('H3O', 'H₃O⁺'); sw('OH', 'OH⁻');
     $('tiLegend').innerHTML = items.join('') + (s.nTot > 0 ? `<span>Each particle ≈ ${fixed(s.nTot * 1000 / N_UNITS, 2)} mmol</span>` : '');
+    const waterItems = [];
+    const swW = (t, label) => waterItems.push(`<span><span class="sw" style="background:${PT[t].fill}"></span>${label}</span>`);
+    swW('H3O', 'H₃O⁺'); swW('OH', 'OH⁻'); swW('Cl', 'Cl⁻'); swW('Na', 'Na⁺');
+    $('tiBuretteLegend').innerHTML = waterItems.join('') + '<span>Each particle ≈ 0.05 mmol. Pure water starts with almost none of these.</span>';
     $('tiRatioWrap').classList.toggle('hidden', s.nTot <= 0);
     if (s.nTot > 0) setRatio(1 - fBase, b.acid, b.kind === 'wa' ? PT.HA.fill : PT.BH.fill, b.base, b.kind === 'wa' ? PT.A.fill : PT.B.fill);
   }
@@ -664,21 +884,33 @@ const Titration = (() => {
 
   function step(dt) {
     if (st.mode !== 'titration') return;
+    if (st.replay) {
+      if (st.replay.playing) {
+        st.replay.t += dt;
+        if (st.replay.t >= tapeEnd()) {
+          st.replay.t = tapeEnd();
+          st.replay.playing = false;
+        }
+        updateText();
+      }
+      return;
+    }
+    if (st.flowing || st.pending > 0 || st.drops.length) st.clock += dt;
     let dv = 0;
     if (st.pending > 0) { const d = Math.min(st.pending, 3 * dt); st.pending -= d; dv += d; }
     if (st.flowing) dv += st.flowRate * dt;
     dv = Math.min(dv, 50 - st.Vt);
     if (dv > 0) {
-      st.Vt += dv;
+      addVolume(dv);
       st.flash = { t: 1, x: (Math.random() - 0.5) * 30 };
-      record();
     }
     if (st.Vt >= 50 - 1e-9 && st.flowing) { st.flowing = false; updateStopcock(); }
   }
 
   function record() {
-    const s = titr(st.Vt);
+    const s = live();
     st.data.push([st.Vt, s.pH]);
+    pushTape();
     updateText();
   }
 
@@ -688,7 +920,7 @@ const Titration = (() => {
     const { ctx, w, h } = fit($('tiFlask'));
     ctx.fillStyle = '#12202b';
     ctx.fillRect(0, 0, w, h);
-    const s = titr(st.Vt);
+    const s = view();
     const bx = clamp(w * 0.36, 120, w - 200);
     const tubeX = bx - 14, tubeW = 16;
     const gTop = 20, yb = h * 0.42, gBot = yb - 12;
@@ -696,12 +928,33 @@ const Titration = (() => {
     const neckTop = tipY - 8, neckBot = neckTop + 24, base = h - 28;
     const neckHW = 17, baseHW = Math.min(112, bx - 8);
 
-    // burette
-    const lvl = gTop + (st.Vt / 50) * (gBot - gTop);
-    ctx.fillStyle = 'rgba(190,215,235,0.35)';
-    ctx.fillRect(tubeX, lvl, tubeW, yb - lvl);
-    ctx.fillStyle = 'rgba(190,215,235,0.6)';
-    ctx.fillRect(tubeX, lvl - 1, tubeW, 2);
+    // burette. The reading is the bottom of the meniscus.
+    st.zoom += (st.zoomTo - st.zoom) * Math.min(1, dt * 7);
+    if (Math.abs(st.zoomTo - st.zoom) < 0.002) st.zoom = st.zoomTo;
+    const ease = st.zoom * st.zoom * (3 - 2 * st.zoom);
+    const lvl = gTop + (s.Vt / 50) * (gBot - gTop);
+    const focusX = tubeX + tubeW / 2;
+    const focusY = lvl;
+    ctx.save();
+    ctx.translate(lerp(0, w * 0.46, ease), lerp(0, h * 0.46, ease));
+    ctx.scale(lerp(1, 3.4, ease), lerp(1, 3.4, ease));
+    ctx.translate(-lerp(0, focusX, ease), -lerp(0, focusY, ease));
+    const bob = s.flowing ? Math.sin(st.stir * 1.3) * 0.45 : 0;
+    const meniscus = Math.min(4.4, Math.max(1.2, lvl - gTop));
+    ctx.fillStyle = 'rgba(190,215,235,0.38)';
+    ctx.beginPath();
+    ctx.moveTo(tubeX + 0.6, lvl - meniscus + bob);
+    ctx.quadraticCurveTo(tubeX + tubeW / 2, lvl + meniscus + bob, tubeX + tubeW - 0.6, lvl - meniscus + bob);
+    ctx.lineTo(tubeX + tubeW - 0.6, yb);
+    ctx.lineTo(tubeX + 0.6, yb);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(236, 246, 255, 0.95)';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(tubeX + 0.6, lvl - meniscus + bob);
+    ctx.quadraticCurveTo(tubeX + tubeW / 2, lvl + meniscus + bob, tubeX + tubeW - 0.6, lvl - meniscus + bob);
+    ctx.stroke();
     ctx.strokeStyle = 'rgba(230,240,250,0.7)';
     ctx.lineWidth = 1.2;
     ctx.strokeRect(tubeX + 0.5, 8.5, tubeW, yb - 8);
@@ -719,8 +972,8 @@ const Titration = (() => {
     ctx.fillRect(tubeX + 3, yb, tubeW - 6, 10);
     ctx.save();
     ctx.translate(tubeX + tubeW / 2, yb + 5);
-    ctx.fillStyle = st.flowing || st.pending > 0 ? '#2fbf9b' : '#d9534f';
-    if (st.flowing || st.pending > 0) ctx.fillRect(-14, -2.5, 28, 5); else ctx.fillRect(-2.5, -9, 5, 18);
+    ctx.fillStyle = s.flowing ? '#2fbf9b' : '#d9534f';
+    if (s.flowing) ctx.fillRect(-14, -2.5, 28, 5); else ctx.fillRect(-2.5, -9, 5, 18);
     ctx.restore();
     ctx.strokeStyle = 'rgba(230,240,250,0.7)';
     ctx.beginPath();
@@ -741,13 +994,14 @@ const Titration = (() => {
       ctx.lineTo(bx + neckHW, neckTop);
     };
     const Vtot = s.Vtot * 1000;
-    const level = base - clamp(Vtot / 115, 0, 1) * (base - neckBot - 4);
+    const maxDepth = base - neckBot - 4;
+    const level = base - Math.max(30, clamp(Vtot / 115, 0, 1) * maxDepth);
     const col = indicatorColor(s.pH);
     ctx.save();
     flask(); ctx.closePath(); ctx.clip();
     ctx.fillStyle = rgba(col, col[3]);
     ctx.fillRect(bx - baseHW - 2, level, baseHW * 2 + 4, base - level + 2);
-    if (st.flash && st.indicator !== 'none') {
+    if (!st.replay && st.flash && st.indicator !== 'none') {
       const f = st.flash;
       const local = s.pH + (s.a.isAcid ? 1.6 : -1.6);
       const lc = indicatorColor(local);
@@ -777,34 +1031,48 @@ const Titration = (() => {
     ctx.fillText('stir plate', bx, base + 16);
 
     // stream / drops
-    const streaming = st.flowing || st.pending > 0;
-    if (streaming) {
-      ctx.strokeStyle = 'rgba(190,215,235,0.75)';
-      ctx.lineWidth = st.flowing && st.flowRate < 0.5 ? 1.5 : 2.5;
-      ctx.setLineDash(st.flowing && st.flowRate < 0.5 ? [4, 8] : []);
-      ctx.lineDashOffset = -st.stir * 10;
-      ctx.beginPath(); ctx.moveTo(tipX, tipY); ctx.lineTo(tipX, level); ctx.stroke();
-      ctx.setLineDash([]);
-    }
-    for (const d of st.drops) {
-      d.v += 900 * dt; d.y += d.v * dt;
+    const replaying = !!st.replay;
+    const slowDrip = !replaying && st.flowing && st.flowRate < 0.45 && st.pending <= 0;
+    const streaming = replaying ? s.flowing : ((st.flowing && !slowDrip) || st.pending > 0);
+    if (slowDrip) {
+      st.dripClock += dt;
+      const gap = 0.05 / Math.max(st.flowRate, 0.05);
+      if (st.dripClock >= gap) {
+        st.dripClock = 0;
+        st.fall.push({ y: 0, v: 30 });
+      }
+      const hang = clamp(st.dripClock / gap, 0, 1);
+      drawDrop(ctx, tipX, tipY + 3 + hang * 5, 1.6 + hang * 1.6, 2.2 + hang * 2.2);
+    } else st.dripClock = 0;
+    if (streaming) drawStream(ctx, tipX, tipY, level, st.pending > 0 ? 3 : st.flowRate);
+    const falling = replaying ? [] : st.drops.concat(st.fall);
+    for (const d of falling) {
+      d.v += 980 * dt;
+      d.y += d.v * dt;
       const y = tipY + d.y;
-      ctx.fillStyle = 'rgba(200,225,245,0.9)';
-      ctx.beginPath(); ctx.ellipse(tipX, y, 2.5, 3.5, 0, 0, 6.283); ctx.fill();
+      if (y < level - 1) drawDrop(ctx, tipX, y, 2.4, 3.8);
       if (y >= level) {
         d.done = true;
-        st.Vt = Math.min(50, st.Vt + d.vol);
-        st.flash = { t: 1, x: 0 };
-        record();
+        drawSplash(ctx, tipX, level);
+        if (d.vol) {
+          addVolume(d.vol);
+          st.flash = { t: 1, x: 0 };
+        }
       }
     }
     st.drops = st.drops.filter((d) => !d.done);
+    st.fall = st.fall.filter((d) => !d.done);
 
-    // pH probe and meter
-    const px = bx + 7;
+    // pH probe and meter. The tip stays in the liquid, above the stir bar and the flask floor.
+    const px = bx + 8;
+    const probeFloor = base - 16;
+    const probeTip = Math.min(Math.max(level + 10, level + 6), probeFloor);
+    const probeTop = neckTop - 46;
     ctx.fillStyle = '#c9d3da';
-    ctx.fillRect(px - 2, neckTop - 46, 4, level - neckTop + 46 + 30);
-    ctx.beginPath(); ctx.arc(px, level + 30, 4, 0, 6.283); ctx.fill();
+    ctx.fillRect(px - 2, probeTop, 4, Math.max(8, probeTip - probeTop));
+    ctx.beginPath();
+    ctx.arc(px, probeTip, 4, 0, 6.283);
+    ctx.fill();
     ctx.strokeStyle = '#7d8c97';
     ctx.lineWidth = 2;
     const mx = w - 128, my = 14;
@@ -823,10 +1091,112 @@ const Titration = (() => {
     ctx.fillText('Burette reading', mx, my + 88);
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 16px "Cascadia Mono", Consolas, monospace';
-    ctx.fillText(`${fixed(st.Vt, 2)} mL`, mx, my + 108);
+    ctx.fillText(`${fixed(s.Vt, 2)} mL`, mx, my + 108);
     ctx.font = '10px "Segoe UI", sans-serif'; ctx.fillStyle = '#b8c6d0';
-    ctx.fillText(`${fixed(50 - st.Vt, 2)} mL left`, mx, my + 123);
-    if (st.Vt >= 50 - 1e-6) { ctx.fillStyle = '#ffb4a8'; ctx.fillText('Burette empty — refill', mx, my + 139); }
+    ctx.fillText(`${fixed(50 - s.Vt, 2)} mL left`, mx, my + 123);
+    if (s.Vt >= 50 - 1e-6) { ctx.fillStyle = '#ffb4a8'; ctx.fillText('Burette empty — refill', mx, my + 139); }
+    ctx.restore();
+
+    if (ease > 0.55) {
+      ctx.fillStyle = 'rgba(18, 32, 43, 0.82)';
+      roundRect(ctx, 12, h - 52, 250, 40, 8); ctx.fill();
+      ctx.fillStyle = '#e7f2f8';
+      ctx.font = '12px "Segoe UI", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(`Read the bottom of the meniscus: ${fixed(s.Vt, 2)} mL`, 22, h - 34);
+      ctx.fillStyle = '#b8c6d0';
+      ctx.fillText(`${fixed(50 - s.Vt, 2)} mL still in the burette`, 22, h - 18);
+    }
+
+    const zoomBtn = $('tiZoom');
+    zoomBtn.classList.remove('hidden');
+    if (ease > 0.35) {
+      zoomBtn.style.left = 'auto';
+      zoomBtn.style.right = '10px';
+      zoomBtn.style.top = '10px';
+    } else {
+      zoomBtn.style.right = 'auto';
+      zoomBtn.style.left = `${((tubeX + tubeW + 8) / w) * 100}%`;
+      zoomBtn.style.top = '10px';
+    }
+  }
+
+  function drawDrop(ctx, x, y, rx, ry) {
+    ctx.fillStyle = 'rgba(214, 232, 246, 0.92)';
+    ctx.beginPath();
+    ctx.moveTo(x, y - ry);
+    ctx.bezierCurveTo(x + rx, y - ry * 0.15, x + rx, y + ry * 0.55, x, y + ry);
+    ctx.bezierCurveTo(x - rx, y + ry * 0.55, x - rx, y - ry * 0.15, x, y - ry);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.beginPath();
+    ctx.ellipse(x - rx * 0.28, y - ry * 0.15, rx * 0.28, ry * 0.22, 0, 0, 6.283);
+    ctx.fill();
+  }
+
+  function drawSplash(ctx, x, level) {
+    ctx.strokeStyle = 'rgba(220, 236, 248, 0.8)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.ellipse(x, level + 1, 7, 2.2, 0, 0, 6.283);
+    ctx.stroke();
+  }
+
+  function drawStream(ctx, tipX, tipY, level, rate) {
+    const span = Math.max(8, level - tipY);
+    const topW = 1.6 + clamp(rate, 0.4, 5) * 0.55;
+    const botW = topW * 0.72;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(tipX - topW, tipY);
+    for (let i = 1; i <= 12; i++) {
+      const u = i / 12;
+      const y = tipY + span * u;
+      const wobble = Math.sin(st.stir * 1.7 + u * 9) * 0.45;
+      const half = lerp(topW, botW, u);
+      ctx.lineTo(tipX - half + wobble, y);
+    }
+    for (let i = 12; i >= 0; i--) {
+      const u = i / 12;
+      const y = tipY + span * u;
+      const wobble = Math.sin(st.stir * 1.7 + u * 9) * 0.45;
+      const half = lerp(topW, botW, u);
+      ctx.lineTo(tipX + half + wobble, y);
+    }
+    ctx.closePath();
+    const g = ctx.createLinearGradient(tipX - topW, 0, tipX + topW, 0);
+    g.addColorStop(0, 'rgba(150, 190, 220, 0.25)');
+    g.addColorStop(0.45, 'rgba(226, 240, 250, 0.92)');
+    g.addColorStop(1, 'rgba(150, 190, 220, 0.3)');
+    ctx.fillStyle = g;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = 0; i <= 12; i++) {
+      const u = i / 12;
+      const y = tipY + span * u;
+      const x = tipX - 0.3 + Math.sin(st.stir * 1.7 + u * 9) * 0.35;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    for (let i = 0; i < 7; i++) {
+      const u = ((st.stir * 0.55 + i / 7) % 1);
+      const y = tipY + span * u;
+      ctx.fillRect(tipX - 0.45, y, 0.9, 6);
+    }
+    ctx.restore();
+    const pulse = 5.5 + Math.sin(st.stir * 2.2) * 1.2;
+    ctx.strokeStyle = 'rgba(214, 232, 246, 0.75)';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.ellipse(tipX, level + 1, pulse, 2.1, 0, 0, Math.PI);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(tipX, level + 1, pulse + 4, 3.2, 0, 0, Math.PI);
+    ctx.strokeStyle = 'rgba(214, 232, 246, 0.35)';
+    ctx.stroke();
   }
 
   function drawBeakers(dt) {
@@ -846,11 +1216,16 @@ const Titration = (() => {
       ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.moveTo(cx - bw / 2 - 4, top); ctx.lineTo(cx - bw / 2, top + 4); ctx.lineTo(cx - bw / 2, base); ctx.lineTo(cx + bw / 2, base); ctx.lineTo(cx + bw / 2, top + 4); ctx.lineTo(cx + bw / 2 + 4, top); ctx.stroke();
       ctx.fillStyle = '#26343f';
-      roundRect(ctx, cx - 46, 20, 92, 46, 7); ctx.fill();
+      roundRect(ctx, cx - 54, 18, 108, 52, 7); ctx.fill();
       ctx.fillStyle = '#9fe8a8';
       ctx.font = 'bold 20px "Cascadia Mono", Consolas, monospace'; ctx.textAlign = 'center';
-      ctx.fillText(ph(p), cx, 52);
-      ctx.fillStyle = '#b8c6d0'; ctx.font = '11px "Segoe UI", sans-serif';
+      ctx.fillText(ph(p), cx, 50);
+      const startP = label.startsWith('Buffer') ? buf(0, 0).pH : buf(0, 0).pHw;
+      const delta = p - startP;
+      ctx.fillStyle = '#b8c6d0';
+      ctx.font = '10px "Segoe UI", sans-serif';
+      ctx.fillText(`change ${delta >= 0 ? '+' : ''}${ph(delta)}`, cx, 62);
+      ctx.font = '11px "Segoe UI", sans-serif';
       ctx.fillText(label, cx, 14);
       for (const d of st.bDrops) {
         const y = 80 + d.y;
@@ -875,7 +1250,7 @@ const Titration = (() => {
 
   function syncParticles() {
     if (st.mode === 'titration') {
-      const s = titr(st.Vt), a = s.a;
+      const s = view(), a = s.a;
       const unit = s.nA / N_UNITS;
       const cap = (x) => Math.min(60, Math.round(x));
       const t = {};
@@ -907,11 +1282,32 @@ const Titration = (() => {
     }
   }
 
+  function syncWater() {
+    const s = buf();
+    const unit = 0.00005;
+    const nH = s.hw * s.V;
+    const nOH = (Kw / s.hw) * s.V;
+    const count = (moles) => Math.min(40, Math.round(moles / unit));
+    pvB.sync({
+      H3O: count(nH),
+      OH: count(nOH),
+      Cl: count(st.acidMmol / 1000),
+      Na: count(st.baseMmol / 1000),
+    }, []);
+  }
+
+  function syncBurette() {
+    const n = Math.max(6, Math.round(st.Ct / 0.2 * 28));
+    const t = analyte().isAcid ? { OH: n, Na: n } : { H3O: n, Cl: n };
+    pvB.sync(t, []);
+  }
+
   function drawChart() {
     if (st.mode === 'buffer') return drawBufferChart();
     const a = analyte();
     const Ve = veq();
     let xmax = practice() ? 50 : clamp(Math.ceil((2 * Ve) / 5) * 5, 10, 50);
+    const viewVt = shown().Vt;
     if (st.Vt > xmax) xmax = 50;
     chart.set({ xmin: 0, xmax, xstep: xmax > 30 ? 5 : xmax > 12 ? 2 : 1 });
     const ctx = chart.begin();
@@ -928,13 +1324,13 @@ const Titration = (() => {
       ctx.beginPath(); ctx.moveTo(chart.L, chart.y(7)); ctx.lineTo(chart.R, chart.y(7)); ctx.stroke();
       ctx.setLineDash([]);
 
-      if (!practice() && a.weak && st.Vt > 0.1 * Ve) {
+      if (!practice() && a.weak && viewVt > 0.1 * Ve) {
         ctx.fillStyle = 'rgba(47,191,155,0.08)';
-        const x1 = chart.x(0.1 * Ve), x2 = chart.x(Math.min(st.Vt, 0.9 * Ve));
+        const x1 = chart.x(0.1 * Ve), x2 = chart.x(Math.min(viewVt, 0.9 * Ve));
         ctx.fillRect(x1, chart.T, x2 - x1, chart.B - chart.T);
       }
 
-      if (st.showTheory) {
+      if (st.showTheory && uniformTitrant()) {
         if (!theory || theory.xmax !== xmax) {
           const pts = [];
           for (let i = 0; i <= 400; i++) { const v = (i / 400) * xmax; pts.push([v, titr(v).pH]); }
@@ -942,24 +1338,29 @@ const Titration = (() => {
         }
         chart.line(theory.pts, 'rgba(255,255,255,0.28)', 1.5, [5, 4]);
       }
-      chart.line(st.data, '#ffc857', 2.5);
+      const curve = st.replay ? st.data.filter((p) => p[0] <= viewVt + 1e-6) : st.data.slice();
+      if (st.replay) {
+        const vs = view();
+        if (!curve.length || curve[curve.length - 1][0] < viewVt - 1e-4) curve.push([viewVt, vs.pH]);
+      }
+      chart.line(curve, '#ffc857', 2.5);
     });
-    const cur = st.data[st.data.length - 1];
+    const cur = st.replay ? [viewVt, view().pH] : st.data[st.data.length - 1];
     chart.dot(cur[0], cur[1], 4.5, '#ffc857', '#12202b');
 
-    if (!practice()) {
-      if (a.weak && st.Vt >= Ve / 2) {
+    if (!practice() && uniformTitrant()) {
+      if (a.weak && viewVt >= Ve / 2) {
         const p = titr(Ve / 2).pH;
         chart.dot(Ve / 2, p, 4, '#2fbf9b');
         chart.guide(Ve / 2, p, '#2fbf9b', `½ equivalence: pH ${ph(p)} ≈ pKa${a.kind === 'wb' ? ' of BH⁺' : ''} (${ph(-Math.log10(a.KaEff))})`);
       }
-      if (st.Vt >= Ve) {
+      if (viewVt >= Ve) {
         const p = titr(Ve).pH;
         chart.dot(Ve, p, 4, '#ff7aa8');
         chart.guide(Ve, p, '#ff7aa8', `Equivalence: ${fixed(Ve, 2)} mL, pH ${ph(p)}`, a.isAcid ? 'right' : 'left');
       }
     }
-    if (a.weak && st.Vt > 0.1 * Ve && st.Vt < 0.9 * Ve && !practice()) chart.text('buffer region', chart.x(0.1 * Ve) + 4, chart.T + 14, '#7fdcc4');
+    if (uniformTitrant() && a.weak && viewVt > 0.1 * Ve && viewVt < 0.9 * Ve && !practice()) chart.text('buffer region', chart.x(0.1 * Ve) + 4, chart.T + 14, '#7fdcc4');
 
     if (st.hoverX != null && st.hoverX > chart.L && st.hoverX < chart.R && st.data.length > 1) {
       const xv = chart.xInv(st.hoverX);
@@ -978,40 +1379,116 @@ const Titration = (() => {
   function drawBufferChart() {
     const s0 = buf(0, 0);
     const span = Math.max(5, Math.ceil((Math.max(s0.nAcid0, s0.nBase0) * 1000 * 1.6) / 5) * 5);
-    const reach = Math.max(span, Math.ceil(Math.max(st.acidmL, st.basemL) / 5) * 5);
-    bchart.set({ xmin: -reach, xmax: reach, xstep: Lab.niceStep(2 * reach, 8), xlabel: '← mmol HCl added        mmol NaOH added →', xfmt: (v) => String(Math.abs(v)) });
+    const reach = Math.max(span, Math.ceil(Math.max(st.acidMmol, st.baseMmol) / 5) * 5);
+    bchart.set({ xmin: -reach, xmax: reach, xstep: Lab.niceStep(2 * reach, 8), xlabel: 'mmol added', xfmt: (v) => String(Math.abs(v)) });
     const ctx = bchart.begin();
+    const mid = bchart.x(0);
+    ctx.fillStyle = 'rgba(255, 120, 120, 0.08)';
+    ctx.fillRect(bchart.L, bchart.T, mid - bchart.L, bchart.B - bchart.T);
+    ctx.fillStyle = 'rgba(120, 170, 255, 0.08)';
+    ctx.fillRect(mid, bchart.T, bchart.R - mid, bchart.B - bchart.T);
     bchart.clip(() => {
-      ctx.strokeStyle = 'rgba(255,255,255,0.2)';
-      ctx.beginPath(); ctx.moveTo(bchart.x(0), bchart.T); ctx.lineTo(bchart.x(0), bchart.B); ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+      ctx.beginPath(); ctx.moveTo(mid, bchart.T); ctx.lineTo(mid, bchart.B); ctx.stroke();
+      const capAcid = s0.nBase0 * 1000, capBase = s0.nAcid0 * 1000;
+      ctx.setLineDash([3, 4]);
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+      if (capAcid > 0 && capAcid < reach) {
+        ctx.beginPath(); ctx.moveTo(bchart.x(-capAcid), bchart.T); ctx.lineTo(bchart.x(-capAcid), bchart.B); ctx.stroke();
+      }
+      if (capBase > 0 && capBase < reach) {
+        ctx.beginPath(); ctx.moveTo(bchart.x(capBase), bchart.T); ctx.lineTo(bchart.x(capBase), bchart.B); ctx.stroke();
+      }
+      ctx.setLineDash([]);
       const pred = [], predW = [];
       for (let i = 0; i <= 300; i++) {
         const x = -reach + (2 * reach * i) / 300;
-        const s = x < 0 ? buf(-x, 0) : buf(0, x);
+        const s = x < 0 ? buf(-x, 0, -x / st.addC, 0) : buf(0, x, 0, x / st.addC);
         pred.push([x, s.pH]); predW.push([x, s.pHw]);
       }
-      bchart.line(pred, 'rgba(255,200,87,0.25)', 1.5, [5, 4]);
-      if (st.showWater) bchart.line(predW, 'rgba(110,170,255,0.22)', 1.5, [5, 4]);
+      bchart.line(pred, 'rgba(255,200,87,0.35)', 1.5, [5, 4]);
+      if (st.showWater) bchart.line(predW, 'rgba(110,170,255,0.3)', 1.5, [5, 4]);
       const pts = st.bData.map((d) => [d[0], d[1]]);
       const ptsW = st.bData.map((d) => [d[0], d[2]]);
-      if (st.showWater) { bchart.line(ptsW, '#6eaaff', 2.5); ptsW.forEach((p) => bchart.dot(p[0], p[1], 3, '#6eaaff')); }
+      if (st.showWater) { bchart.line(ptsW, '#6eaaff', 2.5); ptsW.forEach((p) => bchart.dot(p[0], p[1], 3.5, '#6eaaff')); }
       bchart.line(pts, '#ffc857', 2.5);
-      pts.forEach((p) => bchart.dot(p[0], p[1], 3, '#ffc857'));
+      pts.forEach((p) => bchart.dot(p[0], p[1], 3.5, '#ffc857'));
     });
-    bchart.text('Buffer', bchart.R - 6, bchart.T + 14, '#ffc857', 'right');
-    if (st.showWater) bchart.text('Pure water', bchart.R - 6, bchart.T + 30, '#6eaaff', 'right');
-    bchart.text('dashed: predicted if you keep adding', bchart.L + 6, bchart.T + 14, 'rgba(255,255,255,0.55)');
+    bchart.text('Add HCl', bchart.L + 8, bchart.T + 16, '#ffb4a8');
+    bchart.text('Add NaOH', bchart.R - 8, bchart.T + 16, '#b7d4ff', 'right');
+    bchart.text('Buffer', bchart.R - 8, bchart.B - 28, '#ffc857', 'right', 'bold 15px "Segoe UI", sans-serif');
+    if (st.showWater) bchart.text('Pure water', bchart.R - 8, bchart.B - 8, '#6eaaff', 'right', 'bold 15px "Segoe UI", sans-serif');
+    if (s0.nBase0 > 0) bchart.text('buffer runs out', bchart.x(-s0.nBase0 * 1000), bchart.T + 32, 'rgba(255,255,255,0.7)', 'center');
+    if (s0.nAcid0 > 0) bchart.text('buffer runs out', bchart.x(s0.nAcid0 * 1000), bchart.T + 32, 'rgba(255,255,255,0.7)', 'center');
+    const now = buf();
+    const xNow = st.baseMmol - st.acidMmol;
+    bchart.text(`now ${ph(now.pH)}`, bchart.x(xNow), bchart.y(now.pH) - 10, '#ffc857', xNow > 0 ? 'right' : 'left');
   }
 
   function frame(dt) {
     step(dt);
-    if (st.mode === 'titration') drawFlask(dt); else drawBeakers(dt);
+    if (st.mode === 'titration') {
+      drawFlask(dt);
+      updateReplayUi();
+    } else {
+      $('tiZoom').classList.add('hidden');
+      drawBeakers(dt);
+    }
     syncParticles();
     pv.frame(dt);
+    if (st.mode === 'titration') {
+      syncBurette();
+      pvB.frame(dt);
+    } else if (st.showWater) {
+      syncWater();
+      pvB.frame(dt);
+    }
     drawChart();
   }
 
   function show() { updateText(); }
 
-  return { init, frame, show, key };
+  const SETUP = ['analyte', 'Ca', 'Va', 'Ct', 'indicator', 'unknownConc', 'hiddenCa', 'hiddenKa', 'attempts', 'showTheory', 'spectators',
+    'buffer', 'bHA', 'bA', 'addC', 'showWater'];
+  const RUN = ['Vt', 'nT', 'mixedTitrant', 'runCt', 'data', 'clock', 'tape', 'acidmL', 'basemL', 'acidMmol', 'baseMmol', 'bData', 'lastAdd'];
+  const FIELDS = ['tiFlow', 'tiFlowOther', 'buAmount', 'tiAnsVeq', 'tiAnsCa', 'tiAnsKa'];
+
+  function save() {
+    const out = { fields: {}, fb: $('tiFeedback').innerHTML, warn: $('tiCtWarn').classList.contains('hidden') ? '' : $('tiCtWarn').textContent };
+    for (const k of [...SETUP, ...RUN]) out[k] = st[k];
+    for (const id of FIELDS) out.fields[id] = $(id).value;
+    const extra = st.pending + st.drops.reduce((s, d) => s + d.vol, 0);
+    if (extra > 0) out.extra = extra;
+    return out;
+  }
+
+  function restore(d) {
+    if (!ANALYTES[d.analyte] || !BUFFERS[d.buffer] || !(d.indicator in INDICATORS)) return;
+    for (const k of SETUP) if (d[k] !== undefined) st[k] = d[k];
+    $('tiAnalyte').value = st.analyte;
+    $('tiCa').value = st.Ca; $('tiVa').value = String(st.Va); $('tiCt').value = st.Ct;
+    $('tiIndicator').value = st.indicator;
+    $('tiUnknown').checked = st.unknownConc;
+    $('tiTheory').checked = st.showTheory;
+    $('tiSpectators').checked = st.spectators;
+    $('buSystem').value = st.buffer;
+    $('buHA').value = st.bHA; $('buA').value = st.bA; $('buAddC').value = st.addC;
+    $('buWater').checked = st.showWater;
+    for (const id of FIELDS) if (d.fields?.[id] != null) $(id).value = d.fields[id];
+    $('buAmountSide').value = $('buAmount').value;
+    applyFlow();
+    configure();
+    resetBuffer();
+    $('tiTheoryWrap').classList.toggle('hidden', st.mode !== 'titration' || practice());
+    for (const k of RUN) if (d[k] !== undefined) st[k] = d[k];
+    if (!st.bData.length) resetBuffer();
+    if (d.extra > 0) addVolume(d.extra);
+    $('tiFeedback').innerHTML = d.fb || '';
+    if (d.warn) { $('tiCtWarn').textContent = d.warn; $('tiCtWarn').classList.remove('hidden'); }
+    updateParticleLayout();
+    updateText();
+    updateReplayUi();
+  }
+
+  return { init, frame, show, key, save, restore };
 })();

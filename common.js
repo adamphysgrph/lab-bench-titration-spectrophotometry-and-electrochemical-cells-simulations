@@ -184,8 +184,9 @@ const Lab = (() => {
       ctx.textAlign = align;
       ctx.fillStyle = 'rgba(18,32,43,0.85)';
       const w = ctx.measureText(str).width;
+      const size = parseInt(font, 10) || 11;
       const x0 = align === 'left' ? px - 2 : align === 'right' ? px - w - 2 : px - w / 2 - 2;
-      ctx.fillRect(x0, py - 11, w + 4, 15);
+      ctx.fillRect(x0, py - size, w + 4, size + 4);
       ctx.fillStyle = color;
       ctx.fillText(str, px, py);
     }

@@ -5,7 +5,6 @@ const Cells = (() => {
   const F = 96485;
   const RT_F = 8.314 * 298.15 / F;
   const VOL = 0.100;
-  const R_LOAD = 10;
   const M0 = 10.0;
   const CONCS = [0.001, 0.005, 0.010, 0.050, 0.10, 0.25, 0.50, 1.00, 1.50, 2.00];
 
@@ -23,11 +22,12 @@ const Cells = (() => {
 
   const st = {
     mode: 'galvanic', left: 'Zn', right: 'Cu', iL: 7, iR: 7,
-    device: 'voltmeter', bridge: true, speed: 600, V: 2.0, I: 2.0,
+    on: false, R: 5, bridge: true, speed: 600, V: 2.0, I: 2.0,
     paused: false, runUntil: null, stopped: '',
     mass: { left: M0, right: M0 }, mol: { left: 0, right: 0 }, t: 0, q: 0,
     practice: false,
     electrons: [], bridgeIons: [], ions: { left: [], right: [] }, sparks: [], phase: 0,
+    surf: null, rodE: [], evT: 0,
   };
 
   const gcd = (a, b) => (b ? gcd(b, a % b) : a);
@@ -59,8 +59,8 @@ const Cells = (() => {
     const g = galv();
     if (st.mode === 'galvanic') {
       const out = { g, anode: g.anode, cathode: g.cathode, E: g.E, I: 0 };
-      if (!st.bridge || st.device === 'voltmeter' || g.E < 0.0005) return out;
-      out.I = g.E / R_LOAD;
+      if (!st.bridge || !st.on || g.E < 0.0005) return out;
+      out.I = g.E / st.R;
       return out;
     }
     const out = { g, anode: g.cathode, cathode: g.anode, need: g.E, I: 0 };
@@ -72,7 +72,7 @@ const Cells = (() => {
 
   function init() {
     const keys = Object.keys(METALS).sort((a, b) => METALS[b].E - METALS[a].E);
-    const opts = keys.map((k) => `<option value="${k}">${METALS[k].name} (${k}) in ${METALS[k].salt}</option>`).join('');
+    const opts = keys.map((k) => `<option value="${k}">${METALS[k].name} (${k})</option>`).join('');
     $('ceLeft').innerHTML = opts; $('ceRight').innerHTML = opts;
     $('ceLeft').value = st.left; $('ceRight').value = st.right;
     $('ceCL').value = st.iL; $('ceCR').value = st.iR;
@@ -82,6 +82,7 @@ const Cells = (() => {
       document.querySelectorAll('[data-cmode]').forEach((x) => x.classList.toggle('active', x === b));
       $('ceGalvControls').classList.toggle('hidden', st.mode !== 'galvanic');
       $('ceElecControls').classList.toggle('hidden', st.mode !== 'electrolytic');
+      $('ceTimed').classList.toggle('hidden', st.mode !== 'electrolytic');
       reset();
     }));
     $('ceLeft').addEventListener('change', () => { st.left = $('ceLeft').value; reset(); });
@@ -89,18 +90,26 @@ const Cells = (() => {
     $('ceCL').addEventListener('input', () => { st.iL = +$('ceCL').value; reset(); });
     $('ceCR').addEventListener('input', () => { st.iR = +$('ceCR').value; reset(); });
     $('ceStandard').addEventListener('click', () => { st.iL = st.iR = 7; $('ceCL').value = 7; $('ceCR').value = 7; reset(); });
-    document.querySelectorAll('[data-device]').forEach((b) => b.addEventListener('click', () => {
-      st.device = b.dataset.device;
-      document.querySelectorAll('[data-device]').forEach((x) => x.classList.toggle('active', x === b));
-      st.stopped = st.stopped && st.device === 'bulb' ? st.stopped : '';
+    $('ceSwitch').addEventListener('click', toggleSwitch);
+    $('ceR').addEventListener('input', () => {
+      st.R = +$('ceR').value;
       update();
-    }));
-    $('ceBridge').addEventListener('change', () => { st.bridge = $('ceBridge').checked; update(); });
+    });
+    const cv = $('ceCanvas');
+    const overSwitch = (e) => {
+      if (st.mode !== 'galvanic' || !st.hit) return false;
+      const r = cv.getBoundingClientRect();
+      const x = e.clientX - r.left, y = e.clientY - r.top;
+      return Math.abs(x - st.hit.x) < st.hit.w && Math.abs(y - st.hit.y) < 26;
+    };
+    cv.addEventListener('click', (e) => { if (overSwitch(e)) toggleSwitch(); });
+    cv.addEventListener('mousemove', (e) => { cv.style.cursor = overSwitch(e) ? 'pointer' : ''; });
+    $('ceBridge').addEventListener('click', () => { st.bridge = !st.bridge; update(); });
     $('ceSpeed').addEventListener('change', () => { st.speed = +$('ceSpeed').value; });
     $('ceV').addEventListener('input', () => { st.V = +$('ceV').value; update(); });
     $('ceI').addEventListener('input', () => { st.I = +$('ceI').value; update(); });
     $('cePause').addEventListener('click', () => { st.paused = !st.paused; update(); });
-    $('ceReset').addEventListener('click', reset);
+    $('ceReset').addEventListener('click', () => { st.on = false; reset(); });
     $('ceRunTimed').addEventListener('click', () => {
       const min = parseNum($('ceRunMin').value);
       if (!(min > 0)) return;
@@ -119,11 +128,18 @@ const Cells = (() => {
     reset();
   }
 
+  function toggleSwitch() {
+    st.on = !st.on;
+    st.paused = false;
+    update();
+  }
+
   function reset() {
     st.mass = { left: M0, right: M0 };
     st.mol = { left: CONCS[st.iL] * VOL, right: CONCS[st.iR] * VOL };
     st.t = 0; st.q = 0; st.stopped = ''; st.runUntil = null; st.paused = false;
-    st.ions = { left: [], right: [] }; st.sparks = [];
+    st.ions = { left: [], right: [] }; st.sparks = []; st.rodE = []; st.evT = 0;
+    st.surf = { left: newSurf(), right: newSurf() };
     $('ceCLOut').textContent = `${fmtC(CONCS[st.iL])} M`;
     $('ceCROut').textContent = `${fmtC(CONCS[st.iR])} M`;
     $('ceFeedback').innerHTML = '';
@@ -212,53 +228,66 @@ const Cells = (() => {
     const sign = (x) => `${x >= 0 ? '+' : '−'}${fixed(Math.abs(x), 2)}`;
     const H = (x) => (hide ? '?' : x);
 
-    $('ceTitle').textContent = elec ? 'Electrolytic cell: electrical energy forces a nonspontaneous reaction' : 'Galvanic cell: a spontaneous reaction produces electrical energy';
+    $('ceTitle').textContent = elec ? 'Electrolytic cell: a power supply forces a reaction to happen' : 'Galvanic cell: a chemical reaction makes electricity';
     const an = metalOf(c.anode), ca = metalOf(c.cathode);
     $('ceNotation').textContent = `Cell notation: ${st[c.anode]}(s) | ${an.ion}(${fmtC(conc(c.anode))} M) || ${ca.ion}(${fmtC(conc(c.cathode))} M) | ${st[c.cathode]}(s)`;
-    $('ceHalf').innerHTML =
-      `<div class="lbl ox">Anode (${elec ? '+' : '−'}) · oxidation · ${c.anode} side</div><div class="lbl red">Cathode (${elec ? '−' : '+'}) · reduction · ${c.cathode} side</div>` +
-      `<div class="ox">${ht.ox}</div><div class="red">${ht.red}</div><div class="overall">${ht.overall}</div>`;
+
+    for (const [side, k] of [['left', 'L'], ['right', 'R']]) {
+      const isA = c.anode === side;
+      const m = metalOf(side);
+      const d = st.mass[side] - M0;
+      $('ceSide' + k).classList.toggle('anode', isA);
+      $('ceSide' + k).classList.toggle('cathode', !isA);
+      $('ceRole' + k).innerHTML = isA
+        ? `Anode · oxidation<small>${m.name} gives up electrons</small>`
+        : `Cathode · reduction<small>${m.ion} ions take in electrons</small>`;
+      const mass = hide ? `Mass: ${fixed(st.mass[side], 1)} g`
+        : `Mass: ${fixed(st.mass[side], 2)} g${Math.abs(d) >= 0.0005 ? ` (${d > 0 ? '+' : '−'}${fixed(Math.abs(d), 3)} g)` : ''}`;
+      $('ceRxn' + k).innerHTML = `${isA ? ht.ox : ht.red}<span>${mass}</span>`;
+    }
+    $('ceOverall').textContent = ht.overall;
 
     const E0forced = elec ? -g.E0 : g.E0;
     const dG = (-rx.n * F * E0forced) / 1000;
-    const masses = ['left', 'right'].map((s) => {
-      const d = st.mass[s] - M0;
-      return [`${st[s]} electrode (${s})`, hide ? `${fixed(st.mass[s], 1)} g` : `${fixed(st.mass[s], 3)} g (${d >= 0 ? '+' : '−'}${fixed(Math.abs(d), 3)})`];
-    });
-    const items = [];
-    if (!elec) {
-      items.push(['E°cell', H(`${sign(g.E0)} V`), true]);
-      items.push([st.device === 'voltmeter' ? 'Voltmeter reads' : 'Cell voltage', H(`${st.bridge ? fixed(g.E, 3) : '0.000'} V`), true]);
-      items.push(['ΔG°', H(`${fixed(dG, 0)} kJ/mol`)]);
-      items.push(['K', H(kText(g.E0, g.n))]);
-    } else {
-      items.push(['E°cell (forced rxn)', H(`${sign(-g.E0)} V`), true]);
-      items.push(['Minimum voltage', H(`${fixed(g.E, 2)} V`), true]);
-      items.push(['ΔG°', H(`+${fixed(Math.abs(dG), 0)} kJ/mol`)]);
-      items.push(['Applied', `${st.V.toFixed(2)} V`]);
-    }
-    items.push(['n (mol e⁻ per rxn)', String(rx.n)]);
     const I = st.stopped || st.paused ? 0 : c.I;
-    items.push(['Current', `${I >= 0.1 || I === 0 ? I.toFixed(2) : I.toFixed(3)} A`]);
+    const items = [];
+    if (!elec) items.push(['Cell voltage', H(`${st.bridge ? fixed(g.E, 2) : '0.00'} V`), true]);
+    else items.push(['Voltage needed', H(`${fixed(g.E, 2)} V`), true]);
+    items.push(['Current', I > 0 && I < 0.01 ? `${(I * 1000).toFixed(2)} mA` : `${I >= 0.1 || I === 0 ? I.toFixed(2) : I.toFixed(3)} A`]);
     items.push(['Time', timeText(st.t)]);
-    items.push(['Charge passed', `${st.q >= 100 ? fixed(st.q, 0) : fixed(st.q, 1)} C`]);
-    items.push(...masses);
-    items.push([`[${metalOf('left').ion}] (left)`, `${fmtC(conc('left'))} M`]);
-    items.push([`[${metalOf('right').ion}] (right)`, `${fmtC(conc('right'))} M`]);
     readouts($('ceReadouts'), items);
 
+    const extra = elec
+      ? [['E°cell (forced rxn)', H(`${sign(-g.E0)} V`)], ['ΔG°', H(`+${fixed(Math.abs(dG), 0)} kJ/mol`)]]
+      : [['E°cell', H(`${sign(g.E0)} V`)], ['ΔG°', H(`${fixed(dG, 0)} kJ/mol`)], ['K', H(kText(g.E0, g.n))]];
+    extra.push(['n (mol e⁻)', String(rx.n)]);
+    extra.push(['Charge passed', `${st.q >= 100 ? fixed(st.q, 0) : fixed(st.q, 1)} C`]);
+    readouts($('ceExtra'), extra);
+
     let status;
-    if (!st.bridge) status = 'Salt bridge removed: the circuit is open. Charge would build up in each beaker, so no current flows and the voltmeter reads 0.';
+    if (!st.bridge) status = 'Without the salt bridge, the circuit is broken and no current flows.';
     else if (st.stopped) status = st.stopped;
-    else if (!elec && st.device === 'voltmeter') status = 'A voltmeter draws almost no current, so it measures the cell potential without any reaction happening. Switch to the light bulb to let current flow.';
-    else if (!elec && c.I === 0) status = 'No driving force: E = 0, so no current flows.';
-    else if (elec && c.I === 0) status = `The applied ${st.V.toFixed(2)} V is not enough. The power supply must exceed ${fixed(g.E, 2)} V to force this reaction.`;
-    else status = `${st.paused ? 'Paused. ' : ''}Current is flowing: the ${st[c.anode]} anode loses mass and the ${st[c.cathode]} cathode gains mass.${st.runUntil ? ` Timed run: ${timeText(st.runUntil)}.` : ''}`;
+    else if (!elec && !st.on) status = 'The switch is off, so the voltmeter just reads the voltage. Turn on the light bulb to let electrons flow.';
+    else if (!elec && c.I === 0) status = 'There is no voltage difference, so no current flows.';
+    else if (elec && c.I === 0) status = hide ? 'Raise the voltage until the reaction starts.' : `Raise the voltage above ${fixed(g.E, 2)} V to start the reaction.`;
+    else {
+      const path = st.left === st.right ? 'from the anode to the cathode' : `from ${an.name.toLowerCase()} to ${ca.name.toLowerCase()}`;
+      status = `${st.paused ? 'Paused. ' : ''}Electrons flow ${path}. The anode shrinks and the cathode grows.${st.runUntil ? ` Timed run: ${timeText(st.runUntil)}.` : ''}`;
+    }
     $('ceStatus').textContent = status;
     $('cePause').textContent = st.paused ? 'Resume' : 'Pause';
+    $('cePause').disabled = !st.paused && (c.I === 0 || !!st.stopped);
+    $('ceBridge').textContent = st.bridge ? 'Remove salt bridge' : 'Put salt bridge back';
+    $('ceBridge').classList.toggle('on', !st.bridge);
+    $('cePause').classList.toggle('hidden', !elec);
+    const sw = $('ceSwitch');
+    sw.textContent = st.on ? 'Turn off the light bulb' : 'Turn on the light bulb';
+    sw.setAttribute('aria-pressed', String(st.on));
+    sw.classList.toggle('primary', !st.on);
+    sw.classList.toggle('next-action', !elec && !st.on && st.bridge && st.t === 0);
+    $('ceROut').textContent = `${st.R} Ω`;
     $('ceVOut').textContent = `${st.V.toFixed(2)} V`;
     $('ceIOut').textContent = `${st.I.toFixed(2)} A`;
-    $('ceDeviceNote').textContent = st.device === 'voltmeter' ? 'Measures voltage; no current flows.' : `Current = E / R with a ${R_LOAD} Ω bulb.`;
     $('ceAnsMassLabel').firstChild.textContent = `Mass change of the cathode, ${st[c.cathode]} (g)`;
     $('ceAnsE').closest('label').firstChild.textContent = elec ? 'Minimum voltage needed (V)' : 'E°cell (V)';
 
@@ -289,6 +318,7 @@ const Cells = (() => {
           : `<li>E°cell &gt; 0, so <span class="calc">ΔG° = −nFE° = −(${rx.n})(96,485)(${fixed(g.E0, 2)}) = ${fixed(-rx.n * F * g.E0 / 1000, 0)} kJ/mol</span>: thermodynamically favorable, K &gt; 1.</li>`;
       }
       html += `<li>Electrons flow through the wire from the anode (${st[c.anode]}) to the cathode (${st[c.cathode]}). In the salt bridge, NO₃⁻ moves toward the anode and K⁺ toward the cathode to keep both solutions neutral.</li>`;
+      html += '<li>The current depends on the cell voltage and the resistance of the circuit: I = E / R. As the cell runs down, E falls, so the current falls too. Real lab cells produce much smaller currents than this model.</li>';
       const std = Math.abs(conc('left') - 1) < 1e-9 && Math.abs(conc('right') - 1) < 1e-9;
       if (!std || st.t > 0) {
         const Q = g.Q;
@@ -371,6 +401,46 @@ const Cells = (() => {
     return pts[pts.length - 1];
   }
 
+  const SEG = 24;
+  const HALF = 13;
+
+  function newSurf() {
+    const mk = () => Array.from({ length: SEG }, () => 0.6 + Math.random() * 0.8);
+    return { w: [mk(), mk()], shown: 0, glow: [new Array(SEG).fill(0), new Array(SEG).fill(0)] };
+  }
+
+  // Visual thickness change for the submerged part, exaggerated so small changes are visible.
+  function targetDelta(side) {
+    const d = (st.mass[side] - M0) / M0;
+    if (Math.abs(d) < 1e-6) return 0;
+    const mag = Math.min(1, 1.25 * Math.abs(d) ** 0.38);
+    return d > 0 ? 20 * mag : -(HALF - 1.5) * mag;
+  }
+
+  function segHalf(side, edge, i) {
+    const s = st.surf[side];
+    const arr = s.w[edge];
+    let mean = 0;
+    for (let k = 0; k < SEG; k++) mean += arr[k];
+    mean /= SEG;
+    const local = arr[i] / mean;
+    return Math.max(1.2, HALF + s.shown * local);
+  }
+
+  function bump(side, edge, i) {
+    const s = st.surf[side];
+    const arr = s.w[edge];
+    for (let k = -2; k <= 2; k++) {
+      const j = i + k;
+      if (j < 0 || j >= SEG) continue;
+      arr[j] += 0.35 * (1 - Math.abs(k) / 3);
+    }
+    // Keep the profile from drifting too far.
+    for (let k = 0; k < SEG; k++) arr[k] = 1 + (arr[k] - 1) * 0.97;
+    s.glow[edge][i] = 1;
+    s.shown += (targetDelta(side) - s.shown) * 0.5;
+  }
+
   function draw(dt) {
     const { ctx, w, h } = fit($('ceCanvas'));
     ctx.fillStyle = '#12202b';
@@ -378,12 +448,13 @@ const Cells = (() => {
     const c = circuit();
     const elec = st.mode === 'electrolytic';
     const flowing = c.I > 0 && !st.paused && !st.stopped;
+    if (st.paused) dt = 0;
     st.phase += dt;
 
-    const bw = Math.min(220, w * 0.32), bh = 170;
-    const base = h - 46, top = base - bh, liq = top + 24;
+    const bw = Math.min(260, w * 0.34), bh = 190;
+    const base = h - 50, top = base - bh, liq = top + 22;
     const X = { left: w * 0.25, right: w * 0.75 };
-    const elX = { left: X.left - bw * 0.18, right: X.right + bw * 0.18 };
+    const elX = { left: X.left - bw * 0.08, right: X.right + bw * 0.08 };
     const elTop = top - 64, elBot = base - 30;
     const wireY = 40;
 
@@ -404,7 +475,7 @@ const Cells = (() => {
     }
 
     // salt bridge
-    const sbL = X.left + bw * 0.26, sbR = X.right - bw * 0.26, sbTop = top - 22, sbBot = liq + 46;
+    const sbL = X.left + bw * 0.32, sbR = X.right - bw * 0.32, sbTop = top - 22, sbBot = liq + 46;
     const sbPath = [[sbL, sbBot], [sbL, sbTop], [sbR, sbTop], [sbR, sbBot]];
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     ctx.beginPath(); sbPath.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
@@ -420,18 +491,20 @@ const Cells = (() => {
       const towardCathode = c.cathode === 'right' ? 1 : -1;
       for (const p of st.bridgeIons) {
         p.j += dt;
-        const drift = flowing ? 0.06 * dt * (p.k === 'K' ? towardCathode : -towardCathode) : 0;
-        p.s += drift + Math.sin(p.j * 2.3) * 0.0015;
+        const drift = flowing ? (elec ? 0.07 : clamp(0.03 + c.I * 0.12, 0.03, 0.25)) * dt * (p.k === 'K' ? towardCathode : -towardCathode) : 0;
+        p.s += drift + (flowing ? 0 : Math.sin(p.j * 2.3) * 0.04 * dt);
         if (p.s > 1) p.s -= 1;
         if (p.s < 0) p.s += 1;
-        const [x, y] = polylineAt(sbPath, p.s);
-        ctx.beginPath(); ctx.arc(x, y, 4.5, 0, 6.283);
+        let [x, y] = polylineAt(sbPath, p.s);
+        const lane = p.k === 'K' ? -3.5 : 3.5;
+        if (Math.abs(y - sbTop) < 0.5) y += lane; else x += lane;
+        ctx.beginPath(); ctx.arc(x, y, 4, 0, 6.283);
         ctx.fillStyle = p.k === 'K' ? '#c18cff' : '#ff9f5a'; ctx.fill();
         ctx.fillStyle = '#10202c'; ctx.font = 'bold 8px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
         ctx.fillText(p.k === 'K' ? '+' : '−', x, y + 3);
       }
-      ctx.fillStyle = '#9fb0bc'; ctx.font = '11px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText('salt bridge (KNO₃)', (sbL + sbR) / 2, sbTop - 14);
+      ctx.fillStyle = '#c9d4dc'; ctx.font = '600 13px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('Salt bridge', (sbL + sbR) / 2, sbTop - 16);
       if (flowing) {
         ctx.fillStyle = '#c18cff';
         ctx.fillText(`K⁺ ${c.cathode === 'right' ? '→' : '←'}`, (sbL + sbR) / 2 - 34, sbTop + 26);
@@ -439,116 +512,274 @@ const Cells = (() => {
         ctx.fillText(`${c.anode === 'left' ? '←' : '→'} NO₃⁻`, (sbL + sbR) / 2 + 34, sbTop + 26);
       }
     } else {
-      ctx.fillStyle = '#ffb4a8'; ctx.font = '11px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText('salt bridge removed: open circuit', (sbL + sbR) / 2, sbTop - 6);
+      ctx.fillStyle = '#ffb4a8'; ctx.font = '600 13px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('No salt bridge', (sbL + sbR) / 2, sbTop - 8);
     }
+
+    // electrode surfaces
+    const segH = (elBot - liq) / SEG;
+    const segY = (i) => liq + (i + 0.5) * segH;
+    const segAt = (y) => clamp(Math.floor((y - liq) / segH), 0, SEG - 1);
+    const edgeX = (side, edge, i) => elX[side] + (edge ? 1 : -1) * segHalf(side, edge, i);
+    for (const side of ['left', 'right']) {
+      const s = st.surf[side];
+      s.shown += (targetDelta(side) - s.shown) * Math.min(1, dt * (flowing ? 0.6 : 3));
+      for (const g of s.glow) for (let i = 0; i < SEG; i++) g[i] = Math.max(0, g[i] - dt * 1.8);
+    }
+
+    // paired oxidation / reduction events
+    let events = 0;
+    if (flowing) {
+      const speedK = clamp(Math.log10(st.speed + 1) / 2.8, 0.35, 1.2);
+      const rate = elec ? clamp((1.6 + c.I * 1.2) * speedK, 0.6, 4.5) : clamp((0.6 + c.I * 4) * speedK, 0.4, 7);
+      st.evT += rate * dt;
+      events = Math.floor(st.evT);
+      st.evT -= events;
+    }
+
+    const drawIon = (p, m) => {
+      const r = 6.5 * (p.scale ?? 1);
+      ctx.globalAlpha = clamp(p.a, 0, 1);
+      ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, 6.283);
+      ctx.fillStyle = m.ionColor; ctx.fill();
+      if (p.metal > 0) {
+        ctx.globalAlpha = clamp(p.a, 0, 1) * p.metal;
+        ctx.fillStyle = rgba(m.metal); ctx.fill();
+        ctx.globalAlpha = clamp(p.a, 0, 1);
+      }
+      if ((p.metal ?? 0) < 0.5) {
+        ctx.fillStyle = '#10202c'; ctx.font = 'bold 8px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText(m.n === 1 ? '+' : `${m.n}+`, p.x, p.y + 3);
+      }
+      ctx.globalAlpha = 1;
+    };
 
     // ions in solution
     for (const side of ['left', 'right']) {
       const m = metalOf(side);
       const arr = st.ions[side];
-      const want = Math.min(22, Math.round(14 * Math.sqrt(conc(side))));
-      const x0 = X[side] - bw / 2 + 8, x1 = X[side] + bw / 2 - 8, y0 = liq + 8, y1 = base - 8;
+      const want = Math.min(28, Math.round(15 * Math.sqrt(conc(side))));
+      const x0 = X[side] - bw / 2 + 9, x1 = X[side] + bw / 2 - 9, y0 = liq + 9, y1 = base - 9;
       const ex = elX[side];
-      const spawnAt = (atElectrode) => {
-        const dir = side === 'left' ? 1 : -1;
-        arr.push(atElectrode
-          ? { x: ex + dir * 16, y: y0 + Math.random() * (y1 - y0), vx: 0, vy: 0, a: 0, tx: clamp(ex + dir * (40 + Math.random() * (bw * 0.6)), x0 + 10, x1 - 10) }
-          : { x: x0 + Math.random() * (x1 - x0), y: y0 + Math.random() * (y1 - y0), vx: 0, vy: 0, a: 0 });
+      const inward = side === 'left' ? 1 : 0;
+      const spawn = () => {
+        const leftN = arr.filter((p) => p.x < ex).length;
+        const goLeft = leftN < arr.length / 2;
+        const lo = goLeft ? x0 : ex + HALF + 14, hi = goLeft ? ex - HALF - 14 : x1;
+        arr.push({ x: lo + Math.random() * (hi - lo), y: y0 + Math.random() * (y1 - y0), vx: 0, vy: 0, a: 0 });
       };
-      const free = arr.filter((p) => !p.plate && !p.dead);
-      if (free.length < want - 1) spawnAt(false);
-      if (free.length > want + 1) {
-        const settled = free.filter((p) => p.tx == null);
-        const pool = settled.length ? settled : free;
-        pool[(Math.random() * pool.length) | 0].dead = true;
+      let free = arr.filter((p) => !p.mode && !p.dead);
+      if (!arr.length) { for (let i = 0; i < want; i++) spawn(); free = arr.slice(); }
+      else if (free.length < want - 1 && Math.random() < dt * 8) spawn();
+      else if (free.length > want + 2 && Math.random() < dt * 6) {
+        const far = free.reduce((b, q) => (Math.abs(q.x - ex) > Math.abs(b.x - ex) ? q : b), free[0]);
+        far.dead = true;
       }
 
-      if (flowing) {
-        const rate = clamp(c.I * 4, 0.6, 5);
-        if (side === c.anode && Math.random() < rate * dt) spawnAt(true);
-        if (side === c.cathode && Math.random() < rate * dt && free.length) {
-          const p = free.reduce((best, q) => (Math.abs(q.x - ex) < Math.abs(best.x - ex) ? q : best), free[0]);
-          p.plate = true;
-        }
-      }
-      for (const p of arr) {
-        if (p.plate) {
-          const tx = ex + (side === 'left' ? 12 : -12);
-          p.x += (tx - p.x) * Math.min(1, dt * 4);
-          if (Math.abs(p.x - tx) < 3) { p.dead = true; st.sparks.push({ x: tx, y: p.y, t: 0 }); }
+      for (let e = 0; e < events; e++) {
+        const edge = Math.random() < 0.5 ? inward : 1 - inward;
+        const i = 1 + ((Math.random() * (SEG - 2)) | 0);
+        if (side === c.anode) {
+          const dir = edge ? 1 : -1;
+          bump(side, edge, i);
+          const room = dir > 0 ? x1 - ex : ex - x0;
+          const tx = clamp(ex + dir * (HALF + 14 + Math.random() * Math.max(10, room - HALF - 14)), x0, x1);
+          arr.push({ x: edgeX(side, edge, i), y: segY(i), vx: 0, vy: 0, a: 1, mode: 'leave', t: 0, metal: 1, tx, ty: clamp(segY(i) + (Math.random() - 0.5) * 80, y0, y1) });
+          for (let k = 0; k < m.n; k++) st.rodE.push({ side, y: segY(i) + k * 5, to: elTop, delay: k * 0.08 });
+          st.sparks.push({ x: edgeX(side, edge, i), y: segY(i), t: 0, col: '255,155,128' });
         } else {
-          p.vx += (Math.random() - 0.5) * 120 * dt; p.vy += (Math.random() - 0.5) * 120 * dt;
-          p.vx *= 0.97; p.vy *= 0.97;
-          p.x += p.vx * dt; p.y += p.vy * dt;
-          if (p.tx != null) {
-            p.x += (p.tx - p.x) * Math.min(1, dt * 1.5);
-            if (Math.abs(p.tx - p.x) < 4) p.tx = null;
-          }
-          if (p.x < x0) { p.x = x0; p.vx = Math.abs(p.vx); }
-          if (p.x > x1) { p.x = x1; p.vx = -Math.abs(p.vx); }
-          if (p.y < y0) { p.y = y0; p.vy = Math.abs(p.vy); }
-          if (p.y > y1) { p.y = y1; p.vy = -Math.abs(p.vy); }
-          if (Math.abs(p.x - ex) < 16) p.x = ex + (p.x < ex ? -16 : 16);
+          const pool = arr.filter((p) => !p.mode && !p.dead);
+          if (!pool.length) break;
+          const ty = segY(i);
+          const p = pool.reduce((b, q) => (Math.hypot(q.x - ex, q.y - ty) < Math.hypot(b.x - ex, b.y - ty) ? q : b), pool[0]);
+          p.mode = 'plate'; p.edge = p.x < ex ? 0 : 1; p.i = i; p.t = 0;
+          for (let k = 0; k < m.n; k++) st.rodE.push({ side, y: elTop - k * 5, to: ty, delay: k * 0.08 });
         }
-        p.a = p.dead ? p.a - dt * 4 : Math.min(1, p.a + dt * 3);
-        ctx.globalAlpha = clamp(p.a, 0, 1);
-        ctx.beginPath(); ctx.arc(p.x, p.y, 6, 0, 6.283);
-        ctx.fillStyle = m.ionColor; ctx.fill();
-        ctx.fillStyle = '#10202c'; ctx.font = 'bold 8px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
-        ctx.fillText('+'.repeat(m.n), p.x, p.y + 3);
       }
-      ctx.globalAlpha = 1;
+
+      for (const p of arr) {
+        if (p.mode === 'plate') {
+          const dir = p.edge ? 1 : -1;
+          const tx = edgeX(side, p.edge, p.i) + dir * 4, ty = segY(p.i);
+          const dx = tx - p.x, dy = ty - p.y, d = Math.hypot(dx, dy);
+          if (!flowing && !st.paused && !p.land) { p.mode = null; continue; }
+          if (p.land || d < 2) {
+            if (!p.land) {
+              p.land = true; p.t = 0;
+              bump(side, p.edge, p.i);
+              st.sparks.push({ x: tx, y: ty, t: 0, col: '128,180,255' });
+            }
+            p.t += dt;
+            p.x = edgeX(side, p.edge, p.i) + dir * 2; p.y = ty;
+            p.metal = clamp(p.t / 0.25, 0, 1);
+            p.scale = 1 - 0.5 * clamp(p.t / 0.4, 0, 1);
+            if (p.t > 0.4) { p.dead = true; p.a = 0; }
+          } else {
+            const v = Math.min(d, (60 + d * 1.5) * dt);
+            p.x += dx / d * v; p.y += dy / d * v;
+            p.a = Math.min(1, p.a + dt * 3);
+          }
+          continue;
+        }
+        if (p.mode === 'leave') {
+          p.t += dt;
+          p.metal = 1 - clamp(p.t / 0.5, 0, 1);
+          const k = Math.min(1, dt * 1.6);
+          p.x += (p.tx - p.x) * k; p.y += (p.ty - p.y) * k;
+          if (p.t > 1.6) { p.mode = null; p.metal = 0; }
+          continue;
+        }
+        p.vx += (Math.random() - 0.5) * 260 * dt; p.vy += (Math.random() - 0.5) * 260 * dt;
+        const damp = Math.exp(-1.8 * dt);
+        p.vx *= damp; p.vy *= damp;
+        p.x += p.vx * dt; p.y += p.vy * dt;
+        if (p.x < x0) { p.x = x0; p.vx = Math.abs(p.vx); }
+        if (p.x > x1) { p.x = x1; p.vx = -Math.abs(p.vx); }
+        if (p.y < y0) { p.y = y0; p.vy = Math.abs(p.vy); }
+        if (p.y > y1) { p.y = y1; p.vy = -Math.abs(p.vy); }
+        if (p.y < elBot + 7) {
+          const edge = p.x < ex ? 0 : 1;
+          const lim = segHalf(side, edge, segAt(p.y)) + 7;
+          if (Math.abs(p.x - ex) < lim) { p.x = ex + (edge ? lim : -lim); p.vx = (edge ? 1 : -1) * Math.abs(p.vx); }
+        }
+        p.a = p.dead ? p.a - dt * 2.5 : Math.min(1, p.a + dt * 2.5);
+      }
+      for (const p of arr) if (!p.mode) drawIon(p, m);
       st.ions[side] = arr.filter((p) => !(p.dead && p.a <= 0));
     }
 
     // electrodes
     for (const side of ['left', 'right']) {
       const m = metalOf(side);
-      const ew = clamp(24 * (st.mass[side] / M0), 3, 46);
       const ex = elX[side];
-      const grad = ctx.createLinearGradient(ex - ew / 2, 0, ex + ew / 2, 0);
-      grad.addColorStop(0, rgba(m.metal.map((v) => v * 0.7)));
-      grad.addColorStop(0.5, rgba(m.metal));
-      grad.addColorStop(1, rgba(m.metal.map((v) => v * 0.6)));
-      ctx.fillStyle = grad;
-      ctx.fillRect(ex - ew / 2, elTop, ew, elBot - elTop);
+      const s = st.surf[side];
+      const shade = (k) => rgba(m.metal.map((v) => Math.min(255, v * k)));
+      const outline = () => {
+        ctx.beginPath();
+        ctx.moveTo(ex - HALF, elTop);
+        ctx.lineTo(ex - HALF, liq);
+        for (let i = 0; i < SEG; i++) ctx.lineTo(edgeX(side, 0, i), segY(i));
+        ctx.lineTo(edgeX(side, 0, SEG - 1), elBot);
+        ctx.lineTo(edgeX(side, 1, SEG - 1), elBot);
+        for (let i = SEG - 1; i >= 0; i--) ctx.lineTo(edgeX(side, 1, i), segY(i));
+        ctx.lineTo(ex + HALF, liq);
+        ctx.lineTo(ex + HALF, elTop);
+        ctx.closePath();
+      };
+      const grad = ctx.createLinearGradient(ex - HALF - 10, 0, ex + HALF + 10, 0);
+      grad.addColorStop(0, shade(0.7));
+      grad.addColorStop(0.5, shade(1));
+      grad.addColorStop(1, shade(0.62));
+
+      if (s.shown > 0.3) {
+        // New metal plated onto the original rod.
+        outline();
+        ctx.fillStyle = shade(1.25);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1; ctx.stroke();
+        ctx.save();
+        outline(); ctx.clip();
+        ctx.fillStyle = shade(0.7);
+        for (let i = 0; i < SEG; i++) {
+          for (const edge of [0, 1]) {
+            const hw = segHalf(side, edge, i);
+            for (let r = HALF + 2; r < hw; r += 5) {
+              ctx.beginPath();
+              ctx.arc(ex + (edge ? r : -r), segY(i) + ((i + r) % 2 ? 1.5 : -1.5), 1.4, 0, 6.283);
+              ctx.fill();
+            }
+          }
+        }
+        ctx.restore();
+        ctx.fillStyle = grad;
+        ctx.fillRect(ex - HALF, elTop, HALF * 2, elBot - elTop);
+      } else {
+        outline();
+        ctx.fillStyle = grad;
+        ctx.fill();
+      }
+
+      // Flash where atoms just left or arrived.
+      for (const edge of [0, 1]) {
+        for (let i = 0; i < SEG; i++) {
+          const gl = s.glow[edge][i];
+          if (gl <= 0) continue;
+          ctx.fillStyle = s.shown >= 0 && side === c.cathode ? `rgba(190,220,255,${gl * 0.8})` : `rgba(255,170,140,${gl * 0.8})`;
+          ctx.beginPath(); ctx.arc(edgeX(side, edge, i), segY(i), 3.5, 0, 6.283); ctx.fill();
+        }
+      }
+
+      // Original size for comparison.
+      if (Math.abs(s.shown) > 0.8) {
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = s.shown > 0 ? 'rgba(16,32,44,0.7)' : 'rgba(230,240,250,0.6)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(ex - HALF, liq); ctx.lineTo(ex - HALF, elBot); ctx.lineTo(ex + HALF, elBot); ctx.lineTo(ex + HALF, liq);
+        ctx.stroke();
+        ctx.restore();
+      }
       ctx.fillStyle = '#10202c'; ctx.font = 'bold 12px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
       ctx.fillText(st[side], ex, elTop + 20);
     }
+
+    // Electrons travelling inside the rods.
+    for (const e of st.rodE) {
+      if (e.delay > 0) { e.delay -= dt; continue; }
+      const dir = Math.sign(e.to - e.y);
+      e.y += dir * 260 * dt;
+      if ((dir > 0 && e.y >= e.to) || (dir < 0 && e.y <= e.to)) e.done = true;
+      if (Math.abs(e.y - (elTop + 16)) < 9) continue;
+      ctx.beginPath(); ctx.arc(elX[e.side], e.y, 3, 0, 6.283);
+      ctx.fillStyle = '#ffe14d'; ctx.fill();
+      ctx.strokeStyle = 'rgba(16,32,44,0.6)'; ctx.lineWidth = 1; ctx.stroke();
+    }
+    st.rodE = st.rodE.filter((e) => !e.done);
+
+    for (const side of ['left', 'right']) {
+      for (const p of st.ions[side]) if (p.mode) drawIon(p, metalOf(side));
+    }
     for (const s of st.sparks) {
       s.t += dt;
-      ctx.strokeStyle = `rgba(255,240,180,${1 - s.t / 0.5})`; ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.arc(s.x, s.y, 3 + 10 * s.t, 0, 6.283); ctx.stroke();
+      ctx.strokeStyle = `rgba(${s.col},${Math.max(0, 1 - s.t / 0.6)})`; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(s.x, s.y, 3 + 12 * s.t, 0, 6.283); ctx.stroke();
     }
-    st.sparks = st.sparks.filter((s) => s.t < 0.5);
+    st.sparks = st.sparks.filter((s) => s.t < 0.6);
 
     // wire and device
-    const devX = w / 2;
+    const mid = w / 2;
+    const span = clamp((elX.right - elX.left) * 0.3, 70, 130);
+    const devX = elec ? mid : mid + span * 0.35;
+    const swX = mid - span * 0.4;
+    const swHalf = 16;
     const wire = [[elX.left, elTop], [elX.left, wireY], [elX.right, wireY], [elX.right, elTop]];
     ctx.strokeStyle = '#c9a26a'; ctx.lineWidth = 3;
     ctx.beginPath(); wire.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke();
 
     if (flowing) {
       const dir = c.anode === 'left' ? 1 : -1;
-      const v = clamp(0.04 + c.I * 0.05, 0.04, 0.3);
+      const v = elec ? clamp(0.04 + c.I * 0.05, 0.04, 0.3) : clamp(0.025 + c.I * 0.15, 0.025, 0.32);
       st.electrons = st.electrons.map((s) => (s + dir * v * dt + 1) % 1);
     }
-    if (flowing) {
+    if (flowing || (st.paused && c.I > 0 && !st.stopped)) {
       for (const s of st.electrons) {
         const [x, y] = polylineAt(wire, s);
-        if (Math.abs(x - devX) < 34 && y < wireY + 2) continue;
+        if (Math.abs(x - devX) < (elec ? 34 : 20) && y < wireY + 2) continue;
+        ctx.beginPath(); ctx.arc(x, y, 6.5, 0, 6.283); ctx.fillStyle = 'rgba(255,225,77,0.22)'; ctx.fill();
         ctx.beginPath(); ctx.arc(x, y, 4, 0, 6.283); ctx.fillStyle = '#ffe14d'; ctx.fill();
         ctx.fillStyle = '#10202c'; ctx.font = 'bold 7px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
         ctx.fillText('−', x, y + 2.5);
       }
-      ctx.fillStyle = '#ffe14d'; ctx.font = 'bold 12px "Segoe UI", sans-serif';
-      const ax = c.anode === 'left' ? (elX.left + devX) / 2 : (elX.right + devX) / 2;
-      ctx.fillText(c.anode === 'left' ? 'e⁻ →' : '← e⁻', ax, wireY - 10);
+      ctx.fillStyle = '#ffe14d'; ctx.font = 'bold 14px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
+      const edge = elec ? 0 : span;
+      const ax = c.anode === 'left' ? (elX.left + mid - edge) / 2 : (elX.right + mid + edge) / 2;
+      ctx.fillText(c.anode === 'left' ? 'electrons →' : '← electrons', ax, wireY - 12);
     }
 
     ctx.fillStyle = '#12202b';
-    ctx.fillRect(devX - 34, wireY - 26, 68, 52);
+    if (elec) ctx.fillRect(devX - 34, wireY - 26, 68, 52);
+    else ctx.fillRect(devX - 18, wireY - 26, 36, 52);
     if (elec) {
       ctx.fillStyle = '#34444f';
       roundRect(ctx, devX - 46, wireY - 22, 92, 44, 6); ctx.fill();
@@ -562,32 +793,59 @@ const Cells = (() => {
       ctx.font = 'bold 15px "Segoe UI", sans-serif';
       ctx.fillStyle = '#ff7a7a'; ctx.fillText('+', plusLeft ? devX - 56 : devX + 56, wireY - 6);
       ctx.fillStyle = '#7aa8ff'; ctx.fillText('−', plusLeft ? devX + 56 : devX - 56, wireY - 6);
-      ctx.fillStyle = '#9fb0bc'; ctx.font = '11px "Segoe UI", sans-serif';
-      ctx.fillText('power supply', devX, wireY + 36);
-    } else if (st.device === 'voltmeter') {
+      ctx.fillStyle = '#c9d4dc'; ctx.font = '600 13px "Segoe UI", sans-serif';
+      ctx.fillText('Power supply', devX, wireY + 38);
+    } else {
+      // Voltmeter wired in parallel across the switch and bulb.
+      const vmY = wireY + 58;
+      ctx.strokeStyle = '#8fa3b0'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(mid - span, wireY); ctx.lineTo(mid - span, vmY);
+      ctx.lineTo(mid + span, vmY); ctx.lineTo(mid + span, wireY);
+      ctx.stroke();
+      ctx.fillStyle = '#8fa3b0';
+      for (const tx of [mid - span, mid + span]) { ctx.beginPath(); ctx.arc(tx, wireY, 3.5, 0, 6.283); ctx.fill(); }
       ctx.fillStyle = '#34444f';
-      roundRect(ctx, devX - 40, wireY - 22, 80, 44, 6); ctx.fill();
+      roundRect(ctx, mid - 50, vmY - 17, 100, 34, 6); ctx.fill();
       ctx.fillStyle = '#0e1a12';
-      roundRect(ctx, devX - 32, wireY - 15, 64, 30, 4); ctx.fill();
+      roundRect(ctx, mid - 44, vmY - 12, 88, 24, 4); ctx.fill();
       ctx.fillStyle = '#9fe8a8'; ctx.font = 'bold 14px "Cascadia Mono", Consolas, monospace'; ctx.textAlign = 'center';
       const reading = !st.bridge ? '0.000' : st.practice ? '?.???' : fixed(c.E, 3);
-      ctx.fillText(`${reading} V`, devX, wireY + 5);
-      ctx.fillStyle = '#9fb0bc'; ctx.font = '11px "Segoe UI", sans-serif';
-      ctx.fillText('voltmeter', devX, wireY + 36);
-    } else {
-      const glow = flowing ? clamp(c.I * c.E * 12, 0, 1) : 0;
+      ctx.fillText(`${reading} V`, mid, vmY + 5);
+      ctx.fillStyle = '#c9d4dc'; ctx.font = '600 12px "Segoe UI", sans-serif';
+      ctx.fillText('Voltmeter', mid, vmY + 31);
+
+      // Switch
+      ctx.fillStyle = '#12202b';
+      ctx.fillRect(swX - swHalf, wireY - 3, swHalf * 2, 6);
+      ctx.strokeStyle = st.on ? '#ffe14d' : '#e8eef2'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(swX - swHalf, wireY);
+      if (st.on) ctx.lineTo(swX + swHalf, wireY);
+      else ctx.lineTo(swX + swHalf - 4, wireY - 16);
+      ctx.stroke();
+      ctx.lineCap = 'butt';
+      ctx.fillStyle = '#e8eef2';
+      for (const px of [swX - swHalf, swX + swHalf]) { ctx.beginPath(); ctx.arc(px, wireY, 4, 0, 6.283); ctx.fill(); }
+      ctx.fillStyle = st.on ? '#ffe14d' : '#c9d4dc'; ctx.font = '600 12px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(st.on ? 'Switch on' : 'Switch off', swX, wireY + 20);
+      st.hit = { x: (swX + devX) / 2, y: wireY, w: (devX - swX) / 2 + 24 };
+
+      const glow = flowing ? clamp(0.25 + c.I * 0.6, 0, 1) : 0;
       if (glow > 0.01) {
         const gr = ctx.createRadialGradient(devX, wireY, 4, devX, wireY, 50);
         gr.addColorStop(0, `rgba(255,230,140,${0.9 * glow})`); gr.addColorStop(1, 'rgba(255,230,140,0)');
         ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(devX, wireY, 50, 0, 6.283); ctx.fill();
       }
+      ctx.strokeStyle = '#c9a26a'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(devX - 19, wireY); ctx.lineTo(devX - 15, wireY); ctx.moveTo(devX + 15, wireY); ctx.lineTo(devX + 19, wireY); ctx.stroke();
       ctx.strokeStyle = 'rgba(230,240,250,0.8)'; ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.arc(devX, wireY - 4, 16, 0, 6.283); ctx.stroke();
       ctx.strokeStyle = glow > 0.01 ? '#ffd76a' : '#8a7a5a'; ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.moveTo(devX - 7, wireY + 6); ctx.lineTo(devX - 5, wireY - 8); ctx.lineTo(devX, wireY - 2); ctx.lineTo(devX + 5, wireY - 8); ctx.lineTo(devX + 7, wireY + 6); ctx.stroke();
       ctx.fillStyle = '#6d7b86'; ctx.fillRect(devX - 7, wireY + 10, 14, 8);
-      ctx.fillStyle = '#9fb0bc'; ctx.font = '11px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText('light bulb', devX, wireY + 36);
+      ctx.fillStyle = '#c9d4dc'; ctx.font = '600 12px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(`Light bulb · ${st.R} Ω`, devX, wireY - 25);
     }
 
     // labels
@@ -596,19 +854,23 @@ const Cells = (() => {
       const isAnode = c.anode === side;
       const pol = elec ? (isAnode ? '+' : '−') : (isAnode ? '−' : '+');
       ctx.textAlign = 'center';
-      ctx.font = 'bold 12px "Segoe UI", sans-serif';
+      ctx.font = 'bold 15px "Segoe UI", sans-serif';
       ctx.fillStyle = isAnode ? '#ff9b80' : '#80b4ff';
-      ctx.fillText(`${isAnode ? 'ANODE' : 'CATHODE'} (${pol}) · ${isAnode ? 'oxidation' : 'reduction'}`, X[side], base + 17);
-      ctx.font = '11px "Segoe UI", sans-serif';
+      ctx.fillText(`${isAnode ? 'Anode' : 'Cathode'} (${pol})`, X[side], base + 20);
+      ctx.font = '13px "Segoe UI", sans-serif';
       ctx.fillStyle = '#c9d4dc';
-      ctx.fillText(`${fmtC(conc(side))} M ${m.salt}`, X[side], base + 33);
+      ctx.fillText(`${fmtC(conc(side))} M ${m.ion}`, X[side], base + 39);
       const sx = elX[side] + (side === 'left' ? -1 : 1) * 30;
       ctx.textAlign = side === 'left' ? 'right' : 'left';
       ctx.fillStyle = '#e8eef2';
-      ctx.fillText(st.practice ? `${fixed(st.mass[side], 1)} g` : `${fixed(st.mass[side], 2)} g`, sx, elTop + 14);
+      ctx.font = '600 13px "Segoe UI", sans-serif';
+      ctx.fillText(m.name, sx, elTop + 16);
+      if (flowing) {
+        ctx.font = '12px "Segoe UI", sans-serif';
+        ctx.fillStyle = isAnode ? '#ff9b80' : '#80b4ff';
+        ctx.fillText(isAnode ? 'dissolving' : 'building up', sx, elTop + 33);
+      }
     }
-    ctx.textAlign = 'left'; ctx.fillStyle = '#7f909c'; ctx.font = '10px "Segoe UI", sans-serif';
-    ctx.fillText(`${metalOf('left').ion} and ${metalOf('right').ion} shown; NO₃⁻ spectator ions and water not shown. Electrode widths are exaggerated.`, 10, h - 4);
   }
 
   function frame(dt) {
@@ -618,5 +880,32 @@ const Cells = (() => {
 
   function show() { update(); }
 
-  return { init, frame, show };
+  const KEEP = ['left', 'right', 'iL', 'iR', 'on', 'R', 'bridge', 'speed', 'V', 'I', 'paused', 'runUntil', 'stopped', 'mass', 'mol', 't', 'q', 'practice'];
+
+  function save() {
+    const out = { ansE: $('ceAnsE').value, ansM: $('ceAnsMass').value, runMin: $('ceRunMin').value, fb: $('ceFeedback').innerHTML };
+    for (const k of KEEP) out[k] = st[k];
+    return out;
+  }
+
+  function restore(d) {
+    if (!METALS[d.left] || !METALS[d.right]) return;
+    for (const k of KEEP) if (d[k] !== undefined) st[k] = d[k];
+    $('ceLeft').value = st.left; $('ceRight').value = st.right;
+    $('ceCL').value = st.iL; $('ceCR').value = st.iR;
+    $('ceCLOut').textContent = `${fmtC(CONCS[st.iL])} M`;
+    $('ceCROut').textContent = `${fmtC(CONCS[st.iR])} M`;
+    $('ceR').value = st.R; $('ceSpeed').value = String(st.speed);
+    $('ceV').value = st.V; $('ceI').value = st.I;
+    $('cePractice').checked = st.practice;
+    $('cePracticeBox').classList.toggle('hidden', !st.practice);
+    $('ceAnsE').value = d.ansE || ''; $('ceAnsMass').value = d.ansM || '';
+    $('ceRunMin').value = d.runMin || 30;
+    $('ceFeedback').innerHTML = d.fb || '';
+    st.ions = { left: [], right: [] };
+    for (const side of ['left', 'right']) st.surf[side].shown = targetDelta(side);
+    update();
+  }
+
+  return { init, frame, show, save, restore };
 })();

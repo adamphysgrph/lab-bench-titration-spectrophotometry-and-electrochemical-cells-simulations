@@ -4,7 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AP Chem Lab Bench</title>
-  <link rel="stylesheet" href="styles.css?v=3" />
+  <script>
+    try { if (localStorage.getItem('apchem.theme') === 'dark') document.documentElement.dataset.theme = 'dark'; } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="styles.css?v=24" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%2317202b'/><path d='M12 6h8M14 6v8l-6 11h16l-6-11V6' fill='none' stroke='%2348c4d2' stroke-width='2'/><path d='M10 22h12l2 3H8z' fill='%23e84b8a'/></svg>" />
 </head>
 <body>
@@ -13,7 +16,12 @@
       <p class="eyebrow">AP Chemistry</p>
       <h1>Lab Bench</h1>
     </div>
-    <p class="top-note">Units 8 and 9: acids, bases, Beer’s law, and electrochemistry</p>
+    <div class="top-right">
+      <p class="top-note">Units 8 and 9: acids, bases, Beer’s law, and electrochemistry</p>
+      <span class="save-note" title="Your work stays here when you refresh. Use a reset button to start over.">Progress saved automatically</span>
+      <button type="button" class="btn btn-small" id="resetAll" title="Start all labs over">Reset all</button>
+      <button type="button" class="btn btn-small" id="themeToggle" aria-pressed="false">Dark mode</button>
+    </div>
   </header>
 
   <nav class="tabs" aria-label="Simulations">
@@ -43,18 +51,47 @@
               <h2 id="tiFlaskTitle">Flask</h2>
               <span class="hint" id="tiFlaskHint"></span>
             </div>
-            <canvas id="tiFlask" class="canvas-tall" aria-label="Burette and flask"></canvas>
+            <div class="flask-wrap">
+              <canvas id="tiFlask" class="canvas-tall" aria-label="Burette and flask"></canvas>
+              <button type="button" class="zoom-btn" id="tiZoom" title="Zoom in on the burette" aria-label="Zoom in on the burette" aria-pressed="false">⌕+</button>
+            </div>
+            <div class="replay" id="tiReplay">
+              <button type="button" class="btn" id="tiPlay" disabled>Play</button>
+              <input type="range" id="tiTimeline" min="0" max="1000" value="1000" disabled aria-label="Titration replay timeline" />
+              <button type="button" class="btn" id="tiLive" disabled>Live</button>
+              <span class="hint" id="tiReplayNote">Add titrant, then stop and play the titration back.</span>
+            </div>
+            <div class="buffer-add hidden" id="buCustomAdd">
+              <label>Amount to add to both beakers
+                <span class="buffer-add-row">
+                  <input type="number" id="buAmount" min="0.1" max="25" step="0.1" value="0.5" />
+                  <span class="unit">mL</span>
+                </span>
+              </label>
+              <button type="button" class="btn acid" id="buAddAcid">Add HCl</button>
+              <button type="button" class="btn base" id="buAddBase">Add NaOH</button>
+            </div>
           </article>
           <article class="card">
             <div class="card-head">
               <h2>Particle view</h2>
               <span class="hint">Water molecules not shown</span>
             </div>
-            <canvas id="tiParticles" class="canvas-tall" aria-label="Particle view of the solution"></canvas>
-            <div id="tiLegend" class="legend-row"></div>
-            <div class="ratio" id="tiRatioWrap">
-              <div class="ratio-bar"><span id="tiRatioA"></span><span id="tiRatioB"></span></div>
-              <div class="ratio-labels"><span id="tiRatioALabel"></span><span id="tiRatioBLabel"></span></div>
+            <div class="particle-split" id="tiParticleSplit">
+              <div>
+                <div class="particle-label" id="tiFlaskParticleLabel">In the flask</div>
+                <canvas id="tiParticles" class="canvas-particles" aria-label="Particle view of the flask"></canvas>
+                <div id="tiLegend" class="legend-row"></div>
+                <div class="ratio" id="tiRatioWrap">
+                  <div class="ratio-bar"><span id="tiRatioA"></span><span id="tiRatioB"></span></div>
+                  <div class="ratio-labels"><span id="tiRatioALabel"></span><span id="tiRatioBLabel"></span></div>
+                </div>
+              </div>
+              <div id="tiBuretteParticlesWrap">
+                <div class="particle-label" id="tiBuretteParticleLabel">In the burette</div>
+                <canvas id="tiBuretteParticles" class="canvas-particles" aria-label="Particle view of the burette"></canvas>
+                <div id="tiBuretteLegend" class="legend-row"></div>
+              </div>
             </div>
           </article>
         </div>
@@ -100,6 +137,7 @@
             <span><span id="tiTitrantName">NaOH</span> concentration <strong id="tiCtOut">0.100 M</strong></span>
             <input type="range" id="tiCt" min="0.050" max="0.200" step="0.005" value="0.100" />
           </div>
+          <p class="hint warn hidden" id="tiCtWarn"></p>
           <div class="btn-grid">
             <button type="button" class="btn" data-add="0.05">1 drop</button>
             <button type="button" class="btn" data-add="0.10">+0.10 mL</button>
@@ -112,7 +150,11 @@
             <select id="tiFlow">
               <option value="0.15">Slow drip (0.15 mL/s)</option>
               <option value="1.0" selected>Stream (1 mL/s)</option>
+              <option value="other">Other</option>
             </select>
+          </label>
+          <label id="tiFlowOtherWrap" class="hidden">Flow rate (mL/s)
+            <input type="number" id="tiFlowOther" min="0.05" max="5" step="0.05" value="0.50" />
           </label>
           <p class="hint">Press Space to add one drop (0.05 mL).</p>
 
@@ -161,14 +203,28 @@
           </div>
           <p class="hint" id="buDesign"></p>
 
-          <h2>Add 1.00 M strong acid or base</h2>
+          <h2>Add the same acid or base to both beakers</h2>
+          <div class="field">
+            <span>HCl or NaOH concentration <strong id="buAddCOut">1.00 M</strong></span>
+            <input type="range" id="buAddC" min="0.10" max="2.00" step="0.05" value="1.00" />
+          </div>
+          <label>Custom amount for both beakers
+            <span class="buffer-add-row">
+              <input type="number" id="buAmountSide" min="0.1" max="25" step="0.1" value="0.5" />
+              <span class="unit">mL</span>
+            </span>
+          </label>
+          <div class="btn-grid">
+            <button type="button" class="btn acid" id="buAddAcidSide">Add this amount of HCl</button>
+            <button type="button" class="btn base" id="buAddBaseSide">Add this amount of NaOH</button>
+          </div>
           <div class="btn-grid">
             <button type="button" class="btn acid" data-bu="acid" data-ml="0.5">+0.5 mL HCl</button>
             <button type="button" class="btn base" data-bu="base" data-ml="0.5">+0.5 mL NaOH</button>
             <button type="button" class="btn acid" data-bu="acid" data-ml="5">+5.0 mL HCl</button>
             <button type="button" class="btn base" data-bu="base" data-ml="5">+5.0 mL NaOH</button>
           </div>
-          <p class="hint">1.00 M × 0.5 mL = 0.50 mmol of H₃O⁺ or OH⁻. The same amount goes into both beakers.</p>
+          <p class="hint" id="buAddHint">The same volume and concentration go into the buffer and the pure water. mmol = concentration × mL.</p>
           <label class="check"><input type="checkbox" id="buWater" checked /> Compare with pure water</label>
           <button type="button" class="btn wide" id="buReset">Remove additions</button>
         </div>
@@ -177,38 +233,70 @@
   </div>
 
   <!-- ============================ SPECTROPHOTOMETRY ============================ -->
-  <div class="view hidden" id="view-spectro">
+  <div class="view hidden" id="view-spectro" data-mode="explore">
+    <nav class="modes" aria-label="Spectrophotometry modes" id="spModes">
+      <button type="button" class="mode active" data-spmode="explore">Explore</button>
+      <button type="button" class="mode" data-spmode="challenge">Find the unknown</button>
+    </nav>
     <main class="layout">
       <section class="stage">
-        <div class="intro">
-          <h2>Beer–Lambert law</h2>
-          <p class="equation">A = εbc</p>
-          <span class="hint">A = absorbance, ε = molar absorptivity (M⁻¹ cm⁻¹), b = path length (cm), c = concentration (M)</span>
-          <ol class="steps" id="spSteps">
-            <li data-step="blank">Calibrate with a blank</li>
-            <li data-step="lmax">Find λ<sub>max</sub></li>
-            <li data-step="stds">Measure 4+ standards</li>
-            <li data-step="unk">Find the unknown</li>
+        <div class="intro" id="spIntro">
+          <div class="sp-intro-head">
+            <div>
+              <h2>Beer–Lambert law</h2>
+              <p class="equation">A = εbc</p>
+              <span class="hint">A = absorbance, ε = molar absorptivity (M⁻¹ cm⁻¹), b = path length (cm), c = concentration (M)</span>
+              <p class="sp-goal only-explore">Play with the solution, the color of light, the concentration, and the cuvette width to see how much light gets absorbed.</p>
+              <p class="sp-goal only-challenge">Challenge: build a calibration curve from known standards, then use it to find the concentration of an unknown sample.</p>
+            </div>
+            <button type="button" class="btn" id="spTourOpen">Tutorial</button>
+          </div>
+          <ol class="steps sp-steps only-challenge" id="spSteps">
+            <li data-step="blank"><span><b>Calibrate with a blank</b><small>Put in the blank, then press Calibrate.</small></span></li>
+            <li data-step="lmax"><span><b>Find λ<sub>max</sub></b><small>Trace the spectrum to find its peak.</small></span></li>
+            <li data-step="stds"><span><b>Measure 4+ standards</b><small>Record absorbance for known concentrations.</small></span></li>
+            <li data-step="unk"><span><b>Find the unknown</b><small>Use your line to calculate its concentration.</small></span></li>
           </ol>
+          <div class="sp-coach only-challenge" id="spCoach" aria-live="polite"></div>
         </div>
 
-        <article class="card">
+        <article class="card" id="spInstrumentCard">
+          <div class="card-head">
+            <h2>Inside the spectrophotometer</h2>
+            <span class="hint">Light travels from left to right through your sample.</span>
+          </div>
           <canvas id="spInstrument" class="canvas-instrument" aria-label="Spectrophotometer"></canvas>
-          <p class="hint" id="spCoach"></p>
+          <div class="sp-rack only-challenge" id="spRack">
+            <div class="sp-rack-label">
+              <b>Cuvettes</b>
+              <span class="hint" id="spHolderNote"></span>
+            </div>
+            <button type="button" class="sp-cuv" id="spInBlank"><i class="sp-tube" id="spTubeBlank"></i><span><b>Blank</b><small>Pure water</small></span></button>
+            <button type="button" class="sp-cuv" id="spInStd"><i class="sp-tube" id="spTubeStd"></i><span><b>Standard</b><small id="spStdDesc">Known concentration</small></span></button>
+            <button type="button" class="sp-cuv" id="spInUnk"><i class="sp-tube" id="spTubeUnk"></i><span><b>Unknown</b><small>Concentration to find</small></span></button>
+            <button type="button" class="btn primary" id="spCalibrate">Calibrate (set A = 0)</button>
+          </div>
         </article>
 
         <div class="row2">
-          <article class="card">
+          <article class="card" id="spSpectrumCard">
             <div class="card-head">
               <h2>Absorbance spectrum</h2>
-              <button type="button" class="btn btn-small" id="spScan">Scan spectrum</button>
+              <div class="head-actions">
+                <button type="button" class="btn btn-small hidden" id="spToPeak">Go to λmax</button>
+                <button type="button" class="btn btn-small" id="spScan">Auto-scan</button>
+                <button type="button" class="btn btn-small" id="spClearTrace">Clear</button>
+              </div>
             </div>
-            <canvas id="spSpectrum" class="canvas-chart" aria-label="Absorbance spectrum"></canvas>
+            <div class="sp-scan-wrap">
+              <canvas id="spSpectrum" class="canvas-chart sp-drag" aria-label="Absorbance spectrum"></canvas>
+              <button type="button" class="sp-scan-cta hidden" id="spScanCta">▶ Scan through the wavelengths to see where it absorbs</button>
+            </div>
             <p class="hint" id="spSpectrumNote">Put a standard in the holder and scan to find the wavelength of maximum absorbance.</p>
           </article>
-          <article class="card">
+          <article class="card" id="spCalibCard">
             <div class="card-head">
-              <h2>Calibration curve</h2>
+              <h2 id="spCalibTitle">Calibration curve</h2>
               <button type="button" class="btn btn-small" id="spClear">Clear data</button>
             </div>
             <canvas id="spCalib" class="canvas-chart" aria-label="Calibration curve"></canvas>
@@ -216,21 +304,36 @@
           </article>
         </div>
 
-        <div class="row2">
-          <article class="card">
-            <h2>Standards</h2>
+        <div class="readouts only-explore" id="spReadouts"></div>
+        <div class="row2 only-explore" id="spExploreRow">
+          <article class="card explain" id="spExplain"></article>
+          <article class="card hidden" id="spExTableCard">
+            <h2>Recorded points</h2>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>#</th><th>Stock used</th><th id="spConcHead">Concentration</th><th>λ (nm)</th><th>A</th><th></th></tr></thead>
+                <thead><tr><th>#</th><th id="spExConcHead">Concentration</th><th>λ (nm)</th><th>b (cm)</th><th>A</th><th></th></tr></thead>
+                <tbody id="spExTable"></tbody>
+              </table>
+            </div>
+          </article>
+        </div>
+
+        <div class="row2 only-challenge">
+          <article class="card">
+            <h2>Recorded standards</h2>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>#</th><th id="spConcHead">Concentration</th><th>λ (nm)</th><th>A</th><th></th></tr></thead>
                 <tbody id="spTable"></tbody>
               </table>
             </div>
           </article>
-          <article class="card">
+          <article class="card" id="spUnkCard">
             <h2>Unknown sample</h2>
-            <p class="hint" id="spUnkInfo"></p>
+            <p class="sp-unk-info" id="spUnkInfo"></p>
+            <ol class="sp-unk-how hidden" id="spUnkHow"></ol>
             <div class="answer-row">
-              <label><span>Your concentration <span id="spUnkUnit">(µM)</span></span><input type="number" id="spAns" step="any" /></label>
+              <label><span>Concentration you calculated <span id="spUnkUnit">(µM)</span></span><input type="number" id="spAns" step="any" placeholder="Type your answer" /></label>
               <button type="button" class="btn primary" id="spCheck">Check</button>
             </div>
             <div id="spFeedback" class="feedback"></div>
@@ -239,59 +342,123 @@
       </section>
 
       <aside class="panel controls">
-        <h2>Solution</h2>
-        <label>Colored solution
-          <select id="spSolution"></select>
-        </label>
-        <p class="hint" id="spSolutionNote"></p>
-
-        <h2>Wavelength</h2>
-        <div class="step-row">
-          <button type="button" class="step" id="spLDown" aria-label="Decrease wavelength">−</button>
-          <input type="number" id="spLNum" min="380" max="850" step="1" value="500" />
-          <button type="button" class="step" id="spLUp" aria-label="Increase wavelength">+</button>
-          <span class="unit">nm</span>
-        </div>
-        <input type="range" id="spL" min="380" max="850" step="1" value="500" class="rainbow" aria-label="Wavelength slider" />
-
-        <label>Path length (b)
-          <select id="spPath">
-            <option value="0.5">0.50 cm</option>
-            <option value="1" selected>1.00 cm</option>
-            <option value="2">2.00 cm</option>
-          </select>
-        </label>
-
-        <h2>Cuvette holder</h2>
-        <div class="btn-grid">
-          <button type="button" class="btn" id="spInBlank">Insert blank</button>
-          <button type="button" class="btn" id="spCalibrate">Calibrate</button>
-          <button type="button" class="btn" id="spInStd">Insert standard</button>
-          <button type="button" class="btn" id="spInUnk">Insert unknown</button>
-        </div>
-        <p class="hint" id="spHolderNote"></p>
-
-        <h2>Make a standard</h2>
-        <p class="hint" id="spStockNote"></p>
-        <div class="field">
-          <span>Stock pipetted <strong id="spVOut">4.00 mL</strong></span>
-          <input type="range" id="spV" min="0.5" max="10" step="0.5" value="4" />
-        </div>
-        <p class="hint" id="spDilution"></p>
-        <div class="btn-grid">
-          <button type="button" class="btn primary" id="spRecord">Record A</button>
-          <button type="button" class="btn" id="spAuto">Make 5 standards</button>
+        <div class="sp-group" id="spSolGroup">
+          <h2>Solution</h2>
+          <label>Colored solution
+            <select id="spSolution"></select>
+          </label>
+          <div class="sp-swatch"><i id="spSwatch"></i><span id="spSwatchText"></span></div>
+          <p class="hint" id="spSolutionNote"></p>
         </div>
 
-        <h2>Unknown</h2>
-        <label class="check"><input type="checkbox" id="spDiluted" /> Unknown was diluted first</label>
-        <button type="button" class="btn wide" id="spNewUnk">New unknown</button>
+        <div class="sp-group" id="spWaveGroup">
+          <h2>Wavelength of light</h2>
+          <p class="hint">Pick the color of light that shines through the cuvette.</p>
+          <div class="step-row">
+            <button type="button" class="step" id="spLDown" aria-label="Decrease wavelength">−</button>
+            <input type="number" id="spLNum" min="380" max="850" step="1" value="500" aria-label="Wavelength in nanometers" />
+            <button type="button" class="step" id="spLUp" aria-label="Increase wavelength">+</button>
+            <span class="unit">nm</span>
+          </div>
+          <input type="range" id="spL" min="380" max="850" step="1" value="500" class="rainbow" aria-label="Wavelength slider" />
+          <div class="sp-range-ends"><span>380 nm</span><span>850 nm</span></div>
+        </div>
 
-        <h2>Lab errors</h2>
-        <label class="check"><input type="checkbox" id="spSmudge" /> Fingerprints on the sample cuvette</label>
-        <p class="hint">Try it, then explain how it changes your calculated concentration.</p>
+        <div class="sp-group only-explore" id="spConcGroup">
+          <h2>Concentration (c)</h2>
+          <div class="field">
+            <span>How much solute <strong id="spCOut"></strong></span>
+            <input type="range" id="spC" min="0" max="100" step="1" value="50" aria-label="Concentration" />
+          </div>
+          <p class="hint">More solute absorbs more light. Record a few concentrations to build your own calibration curve.</p>
+          <div class="sp-presets" id="spExPresets"></div>
+          <div class="btn-grid">
+            <button type="button" class="btn primary" id="spExRecord">Record absorbance</button>
+            <button type="button" class="btn" id="spExAuto">Record 5 for me</button>
+          </div>
+        </div>
+
+        <div class="sp-group only-explore" id="spWidthGroup">
+          <h2>Cuvette width (b)</h2>
+          <div class="field">
+            <span>Path length <strong id="spBOut">1.00 cm</strong></span>
+            <input type="range" id="spB" min="0.25" max="2" step="0.05" value="1" aria-label="Cuvette width" />
+          </div>
+          <p class="hint">A wider cuvette means light passes through more solution.</p>
+          <button type="button" class="btn wide" id="spExploreReset">Reset</button>
+        </div>
+
+        <div class="sp-group only-challenge" id="spStdGroup">
+          <h2>Measure standards</h2>
+          <p class="hint">A standard is a solution with a known concentration. Pick one, record its absorbance, then try a different one.</p>
+          <div class="field">
+            <span>Concentration of the solution <strong id="spVOut"></strong></span>
+            <input type="range" id="spV" min="0.5" max="10" step="0.5" value="4" aria-label="Concentration of the standard solution" />
+          </div>
+          <div class="sp-presets" id="spPresets"></div>
+          <p class="hint" id="spDilution"></p>
+          <div class="btn-grid">
+            <button type="button" class="btn primary" id="spRecord">Record absorbance</button>
+            <button type="button" class="btn" id="spAuto">Record 5 for me</button>
+          </div>
+        </div>
+
+        <div class="sp-group only-challenge">
+          <h2>Unknown</h2>
+          <label class="check"><input type="checkbox" id="spDiluted" /> Unknown was diluted first</label>
+          <button type="button" class="btn wide" id="spNewUnk">New unknown</button>
+        </div>
+
+        <div class="sp-group only-challenge">
+          <h2>Extras</h2>
+          <label>Cuvette width (path length b)
+            <select id="spPath">
+              <option value="0.5">0.50 cm</option>
+              <option value="1" selected>1.00 cm</option>
+              <option value="2">2.00 cm</option>
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" id="spSmudge" /> Fingerprints on the sample cuvette</label>
+          <p class="hint">Try it, then explain how it changes your calculated concentration.</p>
+          <button type="button" class="btn wide" id="spChallengeReset">Reset challenge</button>
+        </div>
       </aside>
     </main>
+
+    <div class="sp-modal hidden" id="spTourPrompt" role="dialog" aria-modal="true" aria-labelledby="spTourPromptTitle">
+      <div class="sp-modal-box">
+        <h2 id="spTourPromptTitle">Do you know how to use this spectrophotometer?</h2>
+        <p id="spTourPromptText">A short guided tutorial can walk you through the lab one step at a time.</p>
+        <div class="sp-tour-actions">
+          <button type="button" class="btn" id="spTourSkip">Yes, I know how</button>
+          <button type="button" class="btn primary" id="spTourStart">No, show me</button>
+        </div>
+      </div>
+    </div>
+
+    <svg class="sp-dim hidden" id="spDim" aria-hidden="true">
+      <defs>
+        <mask id="spDimMask">
+          <rect width="100%" height="100%" fill="white" />
+          <g id="spDimHoles" fill="black"></g>
+        </mask>
+      </defs>
+      <rect width="100%" height="100%" fill="rgba(10, 18, 26, 0.68)" mask="url(#spDimMask)" />
+      <g id="spDimRings" fill="none" stroke="#ffc857" stroke-width="3"></g>
+    </svg>
+
+    <div class="sp-tour hidden" id="spTour" role="dialog" aria-labelledby="spTourTitle">
+      <div class="sp-tour-count" id="spTourCount"></div>
+      <h2 id="spTourTitle"></h2>
+      <p id="spTourText"></p>
+      <p class="sp-tour-task hidden" id="spTourTask"></p>
+      <div class="sp-tour-actions">
+        <button type="button" class="btn btn-small" id="spTourClose">End tutorial</button>
+        <span class="sp-spacer"></span>
+        <button type="button" class="btn btn-small" id="spTourBack">Back</button>
+        <button type="button" class="btn btn-small primary" id="spTourNext">Next</button>
+      </div>
+    </div>
   </div>
 
   <!-- ============================ ELECTROCHEMISTRY ============================ -->
@@ -300,24 +467,82 @@
       <button type="button" class="mode active" data-cmode="galvanic">Galvanic (voltaic) cell</button>
       <button type="button" class="mode" data-cmode="electrolytic">Electrolytic cell</button>
     </nav>
-    <main class="layout">
-      <section class="stage">
-        <div class="intro">
-          <h2 id="ceTitle"></h2>
-          <p id="ceNotation" class="equation"></p>
-          <div class="half-rxns" id="ceHalf"></div>
-        </div>
+    <main class="ce-layout">
+      <div class="intro ce-intro">
+        <h2 id="ceTitle"></h2>
+        <p id="ceStatus" class="ce-status" aria-live="polite"></p>
+      </div>
 
-        <article class="card">
-          <canvas id="ceCanvas" class="canvas-cell" aria-label="Electrochemical cell"></canvas>
-          <p class="hint" id="ceStatus"></p>
+      <article class="card">
+        <canvas id="ceCanvas" class="canvas-cell" aria-label="Electrochemical cell"></canvas>
+      </article>
+
+      <div class="ce-controls">
+        <article class="card ce-side" id="ceSideL">
+          <div class="ce-role" id="ceRoleL"></div>
+          <label class="ce-field">Metal
+            <select id="ceLeft"></select>
+          </label>
+          <div class="field ce-field">
+            <span>Starting ion concentration <strong id="ceCLOut">1.00 M</strong></span>
+            <input type="range" id="ceCL" min="0" max="9" step="1" value="7" aria-label="Left ion concentration" />
+          </div>
+          <div class="ce-rxn" id="ceRxnL"></div>
         </article>
 
-        <div class="readouts" id="ceReadouts"></div>
+        <article class="card ce-mid">
+          <div id="ceGalvControls">
+            <h2>Circuit</h2>
+            <button type="button" class="btn wide primary ce-switch" id="ceSwitch" aria-pressed="false">Turn on the light bulb</button>
+            <div class="field ce-field">
+              <span>Resistance <strong id="ceROut">5 Ω</strong></span>
+              <input type="range" id="ceR" min="1" max="20" step="1" value="5" aria-label="Resistance of the circuit" />
+              <small class="ce-hint">Lower resistance lets more current flow, so the reaction goes faster.</small>
+            </div>
+          </div>
+          <div id="ceElecControls" class="hidden">
+            <h2>Power supply</h2>
+            <div class="field ce-field">
+              <span>Voltage <strong id="ceVOut">2.00 V</strong></span>
+              <input type="range" id="ceV" min="0" max="4" step="0.05" value="2" aria-label="Applied voltage" />
+            </div>
+            <div class="field ce-field">
+              <span>Current <strong id="ceIOut">2.00 A</strong></span>
+              <input type="range" id="ceI" min="0.1" max="5" step="0.1" value="2" aria-label="Current" />
+            </div>
+          </div>
+          <div class="readouts ce-readouts" id="ceReadouts"></div>
+          <div class="ce-actions">
+            <button type="button" class="btn" id="ceBridge">Remove salt bridge</button>
+            <button type="button" class="btn" id="cePause">Pause</button>
+            <button type="button" class="btn" id="ceReset">Reset</button>
+          </div>
+        </article>
 
-        <div class="row2">
-          <article class="card explain" id="ceExplain"></article>
-          <article class="card">
+        <article class="card ce-side" id="ceSideR">
+          <div class="ce-role" id="ceRoleR"></div>
+          <label class="ce-field">Metal
+            <select id="ceRight"></select>
+          </label>
+          <div class="field ce-field">
+            <span>Starting ion concentration <strong id="ceCROut">1.00 M</strong></span>
+            <input type="range" id="ceCR" min="0" max="9" step="1" value="7" aria-label="Right ion concentration" />
+          </div>
+          <div class="ce-rxn" id="ceRxnR"></div>
+        </article>
+      </div>
+
+      <div class="ce-overall" id="ceOverall"></div>
+
+      <details class="card ce-more">
+        <summary>Show the math and reduction potentials</summary>
+        <div class="row2 ce-more-body">
+          <div>
+            <p id="ceNotation" class="equation"></p>
+            <div class="readouts" id="ceExtra"></div>
+            <div class="explain" id="ceExplain"></div>
+          </div>
+          <div>
             <h2>Standard reduction potentials (25 °C)</h2>
             <div class="table-wrap tall">
               <table id="ceTable">
@@ -325,87 +550,42 @@
                 <tbody></tbody>
               </table>
             </div>
-          </article>
-        </div>
-      </section>
-
-      <aside class="panel controls">
-        <h2>Left half-cell</h2>
-        <label>Electrode
-          <select id="ceLeft"></select>
-        </label>
-        <div class="field">
-          <span>Ion concentration <strong id="ceCLOut">1.00 M</strong></span>
-          <input type="range" id="ceCL" min="0" max="9" step="1" value="7" />
-        </div>
-
-        <h2>Right half-cell</h2>
-        <label>Electrode
-          <select id="ceRight"></select>
-        </label>
-        <div class="field">
-          <span>Ion concentration <strong id="ceCROut">1.00 M</strong></span>
-          <input type="range" id="ceCR" min="0" max="9" step="1" value="7" />
-        </div>
-        <button type="button" class="btn wide" id="ceStandard">Set both to 1.00 M (standard)</button>
-
-        <div id="ceGalvControls">
-          <h2>External circuit</h2>
-          <div class="seg" role="group" aria-label="Device">
-            <button type="button" class="seg-btn active" data-device="voltmeter">Voltmeter</button>
-            <button type="button" class="seg-btn" data-device="bulb">Light bulb</button>
           </div>
-          <p class="hint" id="ceDeviceNote"></p>
         </div>
+      </details>
 
-        <div id="ceElecControls" class="hidden">
-          <h2>Power supply</h2>
-          <div class="field">
-            <span>Applied voltage <strong id="ceVOut">2.00 V</strong></span>
-            <input type="range" id="ceV" min="0" max="4" step="0.05" value="2" />
-          </div>
-          <div class="field">
-            <span>Current <strong id="ceIOut">2.00 A</strong></span>
-            <input type="range" id="ceI" min="0.1" max="5" step="0.1" value="2" />
-          </div>
-          <div class="answer-row">
+      <details class="card ce-more">
+        <summary>More options and practice</summary>
+        <div class="ce-options ce-more-body">
+          <label>Simulation speed
+            <select id="ceSpeed">
+              <option value="1">Real time</option>
+              <option value="60">1 minute per second</option>
+              <option value="600" selected>10 minutes per second</option>
+              <option value="3600">1 hour per second</option>
+            </select>
+          </label>
+          <button type="button" class="btn" id="ceStandard">Set both to 1.00 M (standard)</button>
+          <div class="answer-row hidden" id="ceTimed">
             <label>Run for (min)<input type="number" id="ceRunMin" value="30" min="1" step="1" /></label>
             <button type="button" class="btn primary" id="ceRunTimed">Run timed</button>
           </div>
+          <label class="check"><input type="checkbox" id="cePractice" /> Hide answers so I can predict</label>
         </div>
-
-        <label class="check"><input type="checkbox" id="ceBridge" checked /> Salt bridge (KNO₃) in place</label>
-
-        <h2>Time</h2>
-        <label>Simulation speed
-          <select id="ceSpeed">
-            <option value="1">Real time</option>
-            <option value="60">1 minute per second</option>
-            <option value="600" selected>10 minutes per second</option>
-            <option value="3600">1 hour per second</option>
-          </select>
-        </label>
-        <div class="btn-grid">
-          <button type="button" class="btn" id="cePause">Pause</button>
-          <button type="button" class="btn" id="ceReset">Reset cell</button>
-        </div>
-
-        <h2>Practice</h2>
-        <label class="check"><input type="checkbox" id="cePractice" /> Hide answers so I can predict</label>
         <div id="cePracticeBox" class="practice hidden">
           <label>E°cell (V)<input type="number" id="ceAnsE" step="0.01" /></label>
           <label id="ceAnsMassLabel">Mass change of the cathode (g)<input type="number" id="ceAnsMass" step="0.001" /></label>
           <button type="button" class="btn wide primary" id="ceCheck">Check</button>
           <div id="ceFeedback" class="feedback"></div>
         </div>
-      </aside>
+      </details>
     </main>
   </div>
 
-  <script src="common.js?v=3"></script>
-  <script src="titration.js?v=3"></script>
-  <script src="spectro.js?v=3"></script>
-  <script src="cells.js?v=3"></script>
-  <script src="app.js?v=3"></script>
+  <script src="common.js?v=11"></script>
+  <script src="titration.js?v=13"></script>
+  <script src="spectro.js?v=27"></script>
+  <script src="cells.js?v=16"></script>
+  <script src="app.js?v=10"></script>
 </body>
 </html>
